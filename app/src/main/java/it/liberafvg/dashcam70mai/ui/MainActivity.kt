@@ -41,6 +41,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshDiagnostics(waitMs = 2_000L)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -52,7 +57,10 @@ class MainActivity : ComponentActivity() {
                         Screen.Connect -> ConnectScreen(
                             state = state,
                             onPair = { viewModel.startPairing() },
-                            onOpenSession = { viewModel.openExistingSession() }
+                            onOpenSession = { viewModel.openExistingSession() },
+                            onManualIpChange = viewModel::setManualIp,
+                            onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
+                            onCopied = { viewModel.markCopied() }
                         )
                         Screen.Files -> FileListScreen(
                             state = state,

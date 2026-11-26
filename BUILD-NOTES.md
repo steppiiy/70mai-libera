@@ -33,3 +33,20 @@ Questa versione è stata compilata e testata solo con test automatici (firma, UR
 - comportamento su GrapheneOS / Pixel e su telefoni con meno memoria
 
 Se l'associazione o la lista falliscono, il primo controllo è essere collegati al Wi-Fi `70mai_T800E_xxxx` e avere accettato che la rete è senza internet.
+
+## 0.1.1 — collegamento Wi-Fi e diagnostica
+
+Su un telefono Android (GrapheneOS, dati mobili accesi) la 0.1.0 rispondeva «Non raggiungo la dashcam» anche se il telefono era già collegato al Wi-Fi della T800E e il permesso Rete era attivo.
+
+Causa più probabile: l'hotspot della dashcam non ha internet, quindi Android tiene attivi i dati mobili e il traffico HTTP verso `192.168.0.1` finiva sul 4G. Il trasporto della libreria, se il binding non riusciva o il tentativo falliva, ripiegava sul client OkHttp predefinito (rete predefinita = cellulare).
+
+Interventi:
+
+- Nuovo `CameraNetwork` / `CameraHttpTransport` nell'app: `requestNetwork` per il Wi-Fi anche senza capacità INTERNET/VALIDATED, scorrimento di `allNetworks`, `bindProcessToNetwork` e `socketFactory`, con ripiego su `network.openConnection`. Nessun fallback sulla rete cellulare.
+- Indirizzo della camera: prima il campo Avanzate, poi il gateway letto da `LinkProperties` (DHCP e rotte), poi gli indirizzi presenti nella libreria/sample (`192.168.0.1`, `192.168.1.1`, `192.168.43.1`, `10.0.0.1`). `192.168.169.1` non compare nelle fonti e non è stato aggiunto.
+- Timeout di connessione portato a 20 secondi (8 secondi per la sonda iniziale).
+- Sezione Diagnostica con pulsante Copia (SSID solo se il sistema lo rende disponibile, senza richiedere la posizione).
+- `CHANGE_NETWORK_STATE` per `requestNetwork`. `NEARBY_WIFI_DEVICES` è opzionale, solo per mostrare il nome della rete. `ACCESS_LOCAL_NETWORK` è dichiarato per Android 17+, ma con `targetSdk` 35 non è ancora obbligatorio.
+- Per permettere l'HTTP verso un gateway rilevato automaticamente (non solo `192.168.0.1`), il `network_security_config` consente il cleartext in generale. L'app non fa richieste verso internet e il traffico è vincolato al Wi-Fi della camera.
+
+Resta da verificare sulla T800E vera: binding con 4G acceso, eventuale indirizzo del gateway diverso da `192.168.0.1`, e i download dei file grandi.

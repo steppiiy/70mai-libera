@@ -2,16 +2,23 @@ package it.liberafvg.dashcam70mai.ui
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.trunone.mai70protocol.Mai70Client
 import com.github.trunone.mai70protocol.Mai70Exception
 import com.github.trunone.mai70protocol.Mai70PairingException
 import com.github.trunone.mai70protocol.models.Category
 import com.github.trunone.mai70protocol.models.FileEntry
+import it.liberafvg.dashcam70mai.BuildConfig
 import it.liberafvg.dashcam70mai.DashcamApp
 import it.liberafvg.dashcam70mai.download.DownloadService
 import it.liberafvg.dashcam70mai.download.DownloadUiState
+import it.liberafvg.dashcam70mai.util.CameraIps
+import it.liberafvg.dashcam70mai.util.ConnectionErrors
+import it.liberafvg.dashcam70mai.util.DiagnosticReport
+import it.liberafvg.dashcam70mai.util.ErrorKind
+import it.liberafvg.dashcam70mai.util.ProbeAttempt
+import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,19 +41,59 @@ data class UiState(
     val error: String? = null,
     val notice: String? = null,
     val deleteTarget: FileEntry? = null,
-    val disconnecting: Boolean = false
+    val disconnecting: Boolean = false,
+    val diagnosing: Boolean = false,
+    val diagnosticText: String = "",
+    val manualIp: String = "",
+    val mobileDataActive: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as DashcamApp
     private val _state = MutableStateFlow(
-        UiState(hasToken = app.tokenStore.hasToken(DashcamApp.CAMERA_IP))
+        UiState(
+            hasToken = app.tokenStore.hasAnyToken(),
+            manualIp = app.tokenStore.manualIp().orEmpty()
+        )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
     val download: StateFlow<DownloadUiState> = DownloadService.state
 
     private var countdownJob: Job? = null
+
+    init {
+        refreshDiagnostics(waitMs = 1_500L)
+    }
+
+    fun setManualIp(value: String) {
+        _state.update { it.copy(manualIp = value) }
+        app.tokenStore.setManualIp(value)
+    }
+
+    fun refreshDiagnostics(waitMs: Long = 4_000L) {
+        if (_state.value.pairing) return
+        viewModelScope.launch {
+            if (_state.value.pairing) return@launch
+            _state.update { it.copy(diagnosing = true) }
+            app.transport.clearAttempts()
+            val wifi = runCatching { app.cameraNetwork.refresh(waitMs) }
+                .getOrElse { err ->
+                    WifiDiagnostic(
+                        wifiFound = false,
+                        notes = listOf(ConnectionErrors.formatException(err)),
+                        networkPermissionLikelyBlocked = ConnectionErrors.classify(err) == ErrorKind.PERMISSION
+                    )
+                }
+            _state.update {
+                it.copy(
+                    diagnosing = false,
+                    mobileDataActive = wifi.mobileDataActive,
+                    diagnosticText = buildReport(wifi, emptyList(), app.transport.attempts.toList())
+                )
+            }
+        }
+    }
 
     fun openExistingSession() {
         viewModelScope.launch {
@@ -70,13 +117,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pairing = true,
                     secondsLeft = null,
                     error = null,
-                    notice = null
+                    notice = null,
+                    diagnosing = true
                 )
             }
+            app.transport.clearAttempts()
             try {
-                app.transport.updateNetworkInfo()
-                val clientIp = app.transport.currentIpAddress ?: "192.168.0.2"
-                val client = app.newClient()
+                val wifi = app.cameraNetwork.refresh(waitMs = 5_000L)
+                val candidates = CameraIps.candidates(
+                    manual = _state.value.manualIp,
+                    gateway = wifi.gateway,
+                    phoneIpv4 = wifi.phoneIpv4
+                )
+                _state.update {
+                    it.copy(
+                        diagnosing = false,
+                        mobileDataActive = wifi.mobileDataActive,
+                        diagnosticText = buildReport(wifi, candidates, app.transport.attempts.toList())
+                    )
+                }
+                if (wifi.networkPermissionLikelyBlocked) {
+                    failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
+                    return@launch
+                }
+                val host = findReachableHost(candidates)
+                val attempts = app.transport.attempts.toList()
+                _state.update {
+                    it.copy(diagnosticText = buildReport(wifi, candidates, attempts))
+                }
+                if (host == null) {
+                    failPairing(DiagnosticReport.userMessage(wifi, attempts), wifi, candidates)
+                    return@launch
+                }
+                val clientIp = app.cameraNetwork.lastSnapshot.phoneIpv4 ?: "192.168.0.2"
+                val client = app.newClient(host)
                 val token = client.pair(
                     onWaitingForButton = {
                         startCountdown(PAIR_SECONDS)
@@ -86,6 +160,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     clientIp = clientIp
                 )
                 countdownJob?.cancel()
+                _state.update {
+                    it.copy(diagnosticText = buildReport(app.cameraNetwork.lastSnapshot, candidates, app.transport.attempts.toList()))
+                }
                 if (token.isBlank()) {
                     _state.update {
                         it.copy(
@@ -109,22 +186,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshFiles(showError = true)
             } catch (e: Mai70PairingException) {
                 countdownJob?.cancel()
-                _state.update {
-                    it.copy(
-                        pairing = false,
-                        secondsLeft = null,
-                        error = humanPairingError(e)
-                    )
-                }
+                val wifi = app.cameraNetwork.lastSnapshot
+                val attempts = app.transport.attempts.toList()
+                failPairing(
+                    DiagnosticReport.userMessage(wifi, attempts, e.message),
+                    wifi,
+                    CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                )
             } catch (e: Exception) {
                 countdownJob?.cancel()
-                _state.update {
-                    it.copy(
-                        pairing = false,
-                        secondsLeft = null,
-                        error = humanError(e, "Impossibile associare la dashcam. Controlla di essere collegato al suo Wi-Fi.")
-                    )
-                }
+                val wifi = app.cameraNetwork.lastSnapshot
+                val attempts = app.transport.attempts.toList() + ProbeAttempt(
+                    ip = app.currentHost,
+                    url = "pair()",
+                    bind = "client",
+                    outcome = ConnectionErrors.formatException(e),
+                    kind = ConnectionErrors.classify(e)
+                )
+                failPairing(
+                    DiagnosticReport.userMessage(wifi, attempts, e.message),
+                    wifi,
+                    CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                )
             }
         }
     }
@@ -134,8 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(loadingFiles = true, error = if (showError) it.error else null) }
             val client = app.client ?: app.newClient()
             try {
-                app.transport.updateNetworkInfo()
-                val clientIp = app.transport.currentIpAddress
+                val wifi = app.cameraNetwork.refresh(waitMs = 3_000L)
+                val clientIp = wifi.phoneIpv4
                 if (!clientIp.isNullOrBlank()) {
                     runCatching { client.register(clientIp) }
                 }
@@ -167,7 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         loadingFiles = false,
                         error = if (it.files.isEmpty() || showError) {
-                            humanError(e, "Non riesco a leggere i file. Controlla il Wi-Fi della dashcam.")
+                            humanError(e, "Non riesco a leggere i file. Controlla il Wi-Fi della dashcam. Se succede di nuovo, torna indietro e copia la diagnostica.")
                         } else it.error,
                         notice = if (it.files.isNotEmpty() && !showError) {
                             "Aggiornamento non riuscito: restano i file già caricati."
@@ -234,6 +317,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DownloadService.ackTerminal()
     }
 
+    fun markCopied() {
+        _state.update { it.copy(notice = "Diagnostica copiata.") }
+    }
+
     fun consumeNotice() {
         _state.update { it.copy(notice = null) }
     }
@@ -251,12 +338,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             app.clearSession()
             countdownJob?.cancel()
-            _state.value = UiState(hasToken = false, screen = Screen.Connect)
+            _state.value = UiState(
+                hasToken = false,
+                screen = Screen.Connect,
+                manualIp = app.tokenStore.manualIp().orEmpty()
+            )
+            refreshDiagnostics()
         }
     }
 
     fun backToConnect() {
         _state.update { it.copy(screen = Screen.Connect, error = null, notice = null) }
+        refreshDiagnostics()
+    }
+
+    private suspend fun findReachableHost(candidates: List<String>): String? {
+        for (ip in candidates) {
+            val rootOk = app.transport.probeReachable(ip)
+            if (rootOk) return ip
+            val cgiOk = app.transport.probeReachableCgi(ip)
+            if (cgiOk) return ip
+        }
+        return null
+    }
+
+    private fun failPairing(message: String, wifi: WifiDiagnostic, candidates: List<String>) {
+        _state.update {
+            it.copy(
+                pairing = false,
+                secondsLeft = null,
+                diagnosing = false,
+                error = message,
+                diagnosticText = buildReport(wifi, candidates, app.transport.attempts.toList())
+            )
+        }
+    }
+
+    private fun buildReport(
+        wifi: WifiDiagnostic,
+        triedIps: List<String>,
+        attempts: List<ProbeAttempt>
+    ): String {
+        return DiagnosticReport.format(
+            appVersion = BuildConfig.VERSION_NAME,
+            androidRelease = Build.VERSION.RELEASE,
+            sdkInt = Build.VERSION.SDK_INT,
+            wifi = wifi,
+            triedIps = triedIps,
+            attempts = attempts
+        )
     }
 
     private fun startCountdown(seconds: Int) {
@@ -279,20 +409,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Category.UNKNOWN
     )
 
-    private fun humanPairingError(e: Mai70PairingException): String {
-        val raw = e.message.orEmpty()
-        return when {
-            raw.contains("timed out", ignoreCase = true) ->
-                "Tempo scaduto. Premi il tasto power entro 30 secondi e riprova."
-            raw.contains("BindByBanya", ignoreCase = true) || raw.contains("Wi-Fi", ignoreCase = true) ->
-                "Non raggiungo la dashcam. Connettiti al Wi-Fi 70mai_T800E_xxxx (password 12345678) e riprova."
-            else -> humanError(e, "Associazione non riuscita.")
-        }
-    }
-
     private fun humanError(e: Exception, fallback: String): String {
         if (e is Mai70Exception && !e.message.isNullOrBlank()) {
-            // Keep a short Italian wrapper; do not dump raw CGI.
             return fallback
         }
         return fallback

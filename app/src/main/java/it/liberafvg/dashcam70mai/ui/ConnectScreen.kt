@@ -1,23 +1,36 @@
 package it.liberafvg.dashcam70mai.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,8 +39,15 @@ import androidx.compose.ui.unit.sp
 fun ConnectScreen(
     state: UiState,
     onPair: () -> Unit,
-    onOpenSession: () -> Unit
+    onOpenSession: () -> Unit,
+    onManualIpChange: (String) -> Unit,
+    onRefreshDiagnostics: () -> Unit,
+    onCopied: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -51,8 +71,16 @@ fun ConnectScreen(
         Spacer(Modifier.height(12.dp))
         Step("1", "Accendi la dashcam e attiva il suo Wi-Fi (rete 70mai_T800E_xxxx, 2,4 GHz).")
         Step("2", "Nelle impostazioni di Android collegati a quella rete. La password predefinita è 12345678.")
-        Step("3", "Torna in questa app e tocca Associa.")
-        Step("4", "Entro 30 secondi premi il tasto power sulla dashcam per confermare.")
+        Step("3", "Lascia la connessione attiva anche se Android dice che è senza internet. Puoi tenere accesi i dati mobili: l'app usa il Wi-Fi della camera.")
+        Step("4", "Torna in questa app e tocca Associa. Entro 30 secondi premi il tasto power sulla dashcam.")
+
+        if (state.mobileDataActive && !state.pairing) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "I dati mobili risultano accesi. Va bene: l'app forza il traffico sul Wi-Fi della dashcam, così non passa dal 4G.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
 
         if (state.pairing) {
             Spacer(Modifier.height(32.dp))
@@ -78,7 +106,10 @@ fun ConnectScreen(
                 } else {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(12.dp))
-                    Text("Avvio associazione…", textAlign = TextAlign.Center)
+                    Text(
+                        text = if (state.diagnosing) "Cerco la dashcam sul Wi-Fi…" else "Avvio associazione…",
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         } else {
@@ -112,10 +143,73 @@ fun ConnectScreen(
                 style = MaterialTheme.typography.bodyMedium
             )
         }
+        if (!state.notice.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(state.notice, style = MaterialTheme.typography.bodyMedium)
+        }
+
+        Spacer(Modifier.height(24.dp))
+        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+            Text(if (showDiagnostics) "Nascondi diagnostica" else "Diagnostica")
+        }
+        AnimatedVisibility(visible = showDiagnostics) {
+            Column {
+                if (state.diagnosing) {
+                    Text("Aggiorno la diagnostica…", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text(
+                    text = state.diagnosticText.ifBlank { "Nessun dato ancora. Tocca Aggiorna." },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (state.diagnosticText.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(state.diagnosticText))
+                                onCopied()
+                            }
+                        },
+                        enabled = state.diagnosticText.isNotBlank()
+                    ) {
+                        Text("Copia")
+                    }
+                    OutlinedButton(onClick = onRefreshDiagnostics, enabled = !state.diagnosing && !state.pairing) {
+                        Text("Aggiorna")
+                    }
+                }
+            }
+        }
+
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Nascondi avanzate" else "Avanzate")
+        }
+        AnimatedVisibility(visible = showAdvanced) {
+            Column {
+                Text(
+                    text = "Se conosci l'indirizzo della dashcam, puoi scriverlo qui. Lascia vuoto per usare quello rilevato automaticamente.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = state.manualIp,
+                    onValueChange = onManualIpChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Indirizzo IP della dashcam") },
+                    placeholder = { Text("192.168.0.1") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    enabled = !state.pairing
+                )
+            }
+        }
 
         Spacer(Modifier.height(32.dp))
         Text(
-            text = "Indirizzo della dashcam: 192.168.0.1. Nessun account, nessun tracker.",
+            text = "L'app non usa internet e non invia dati altrove.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f)
         )

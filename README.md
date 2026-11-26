@@ -11,7 +11,7 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 
 ## Installazione (sideload)
 
-1. Copia l'APK sul telefono (`70mai-libera-0.1.0-debug.apk`, oppure `70mai-libera-0.1.0.apk`).
+1. Copia l'APK sul telefono (`70mai-libera-0.1.1-debug.apk`, oppure `70mai-libera-0.1.1.apk`).
 2. Aprilo con Gestione file o dal browser da cui l'hai scaricato.
 3. Se Android lo chiede, consenti l'installazione da fonti sconosciute per quell'app (file manager o browser).
 4. Installa e apri **70mai Libera**.
@@ -27,6 +27,10 @@ In seguito, se il progetto verrà pubblicato su un repository, si potrà anche a
 5. Nella lista vedi i file divisi in Normali, Eventi, Parcheggio, Foto e, se presenti, Time-lapse. Per ciascuno puoi scaricare o eliminare (con conferma).
 
 I video finiscono in **Filmato/70mai** (cartella Film o Movies), gli altri file in **Download/70mai**. Durante la consultazione la dashcam può mettere in pausa la registrazione: quando hai finito, usa **Disassocia** oppure spegni il Wi-Fi della camera.
+
+Se i dati mobili sono accesi, lasciali pure: l'app forza il traffico sul Wi-Fi della dashcam. Se l'associazione non riesce, apri **Diagnostica**, tocca **Copia** e incolla il testo in chat. In **Avanzate** puoi indicare a mano l'indirizzo IP della camera, se lo conosci.
+
+Su GrapheneOS il permesso **Rete** deve restare attivo (Impostazioni > App > 70mai Libera > Autorizzazioni).
 
 ## Compilazione
 

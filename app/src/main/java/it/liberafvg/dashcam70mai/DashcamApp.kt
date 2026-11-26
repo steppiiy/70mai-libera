@@ -4,48 +4,51 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.github.trunone.mai70protocol.Mai70Client
-import com.github.trunone.mai70protocol.android.AndroidNetworkTransport
 import it.liberafvg.dashcam70mai.data.PrefsTokenStore
 import it.liberafvg.dashcam70mai.download.DownloadService
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
+import it.liberafvg.dashcam70mai.net.CameraHttpTransport
+import it.liberafvg.dashcam70mai.net.CameraNetwork
+import it.liberafvg.dashcam70mai.util.CameraIps
 
 class DashcamApp : Application() {
 
     lateinit var tokenStore: PrefsTokenStore
         private set
 
-    lateinit var transport: AndroidNetworkTransport
+    lateinit var cameraNetwork: CameraNetwork
+        private set
+
+    lateinit var transport: CameraHttpTransport
         private set
 
     @Volatile
     var client: Mai70Client? = null
         private set
 
+    @Volatile
+    var currentHost: String = CameraIps.DEFAULT
+        private set
+
     override fun onCreate() {
         super.onCreate()
         tokenStore = PrefsTokenStore(this)
-        val http = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.MINUTES)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
-        transport = AndroidNetworkTransport(
-            context = this,
-            defaultCameraIp = CAMERA_IP,
-            baseClient = http
-        )
+        currentHost = tokenStore.lastHost() ?: CameraIps.DEFAULT
+        cameraNetwork = CameraNetwork(this)
+        cameraNetwork.start()
+        transport = CameraHttpTransport(cameraNetwork)
         ensureNotificationChannel()
-        if (tokenStore.hasToken(CAMERA_IP)) {
-            client = newClient()
+        if (tokenStore.hasAnyToken()) {
+            client = newClient(currentHost)
         }
     }
 
-    fun newClient(): Mai70Client {
+    fun newClient(host: String = currentHost): Mai70Client {
+        currentHost = host
+        tokenStore.setLastHost(host)
         val created = Mai70Client(
             transport = transport,
             tokenStore = tokenStore,
-            host = CAMERA_IP,
+            host = host,
             port = CAMERA_PORT
         )
         client = created
@@ -55,6 +58,8 @@ class DashcamApp : Application() {
     fun clearSession() {
         tokenStore.clear()
         client = null
+        currentHost = tokenStore.manualIp() ?: CameraIps.DEFAULT
+        cameraNetwork.unbind()
     }
 
     private fun ensureNotificationChannel() {
@@ -68,7 +73,6 @@ class DashcamApp : Application() {
     }
 
     companion object {
-        const val CAMERA_IP = "192.168.0.1"
         const val CAMERA_PORT = 80
     }
 }
