@@ -175,4 +175,66 @@ class DiagnosticReportTest {
         val msg = DiagnosticReport.userMessage(wifiOn4g, attempts, "User button confirmation timed out after 30 attempts")
         assertTrue(msg.contains("ha risposto") || msg.contains("tasto power"))
     }
+
+    @Test
+    fun reportSeparatesCandidatesFromContactedAndShowsTiming() {
+        val attempts = listOf(
+            ProbeAttempt(
+                ip = "192.168.0.1",
+                url = "tcp://192.168.0.1:80",
+                bind = "TCP socketFactory",
+                outcome = "connesso (locale 192.168.0.22)",
+                kind = null,
+                method = "CONNECT",
+                network = "Wi-Fi net 105, processo vincolato: sì",
+                durationMs = 12,
+                atMillis = 0L
+            ),
+            ProbeAttempt(
+                ip = "192.168.0.1",
+                url = "http://192.168.0.1/",
+                bind = "okhttp+socketFactory",
+                outcome = "java.net.SocketTimeoutException: timeout",
+                kind = ErrorKind.TIMEOUT,
+                method = "GET",
+                network = "Wi-Fi net 105, processo vincolato: sì",
+                durationMs = 5003,
+                atMillis = 0L
+            )
+        )
+        val text = DiagnosticReport.format(
+            appVersion = "0.1.2-debug",
+            androidRelease = "17",
+            sdkInt = 37,
+            wifi = wifiOn4g,
+            triedIps = listOf("192.168.0.1", "192.168.1.1"),
+            attempts = attempts,
+            phase = "HTTP di prova su 192.168.0.1…",
+            localNetworkPermission = "concesso"
+        )
+        assertTrue(text.contains("Fase: HTTP di prova"))
+        assertTrue(text.contains("Indirizzi candidati: 192.168.0.1, 192.168.1.1"))
+        assertTrue(text.contains("Indirizzi contattati: 192.168.0.1"))
+        assertFalse(text.contains("Indirizzi contattati: 192.168.0.1, 192.168.1.1"))
+        assertTrue(text.contains("CONNECT tcp://192.168.0.1:80"))
+        assertTrue(text.contains("Wi-Fi net 105"))
+        assertTrue(text.contains("(5003 ms) [TIMEOUT]"))
+        assertTrue(text.contains("Permesso rete locale: concesso"))
+    }
+
+    @Test
+    fun emptyAttemptsBeforePairingSayTapAssocia() {
+        val text = DiagnosticReport.format("0.1.2", "17", 37, wifiOn4g, emptyList(), emptyList())
+        assertTrue(text.contains("tocca Associa"))
+    }
+
+    @Test
+    fun messageWhenTcpOpenButNoHttpAnswer() {
+        val attempts = listOf(
+            ProbeAttempt("192.168.0.1", "tcp://192.168.0.1:80", "TCP socketFactory", "connesso", null, method = "CONNECT"),
+            ProbeAttempt("192.168.0.1", "http://192.168.0.1/", "okhttp+socketFactory", "java.net.SocketTimeoutException: timeout", ErrorKind.TIMEOUT)
+        )
+        val msg = DiagnosticReport.userMessage(wifiOn4g, attempts)
+        assertTrue(msg.contains("accetta la connessione"))
+    }
 }

@@ -11,7 +11,7 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 
 ## Installazione (sideload)
 
-1. Copia l'APK sul telefono (`70mai-libera-0.1.1-debug.apk`, oppure `70mai-libera-0.1.1.apk`).
+1. Copia l'APK sul telefono (`70mai-libera-0.1.2.apk`).
 2. Aprilo con Gestione file o dal browser da cui l'hai scaricato.
 3. Se Android lo chiede, consenti l'installazione da fonti sconosciute per quell'app (file manager o browser).
 4. Installa e apri **70mai Libera**.
@@ -48,7 +48,7 @@ L'APK di debug firmato si trova in `app/build/outputs/apk/debug/`. La firma usa 
 ## Privacy
 
 - Nessuna libreria Google Play, Firebase o analytics
-- Il traffico HTTP in chiaro è permesso solo verso `192.168.0.1`
+- Il traffico HTTP in chiaro è permesso perché l'indirizzo della dashcam viene rilevato automaticamente; tutte le richieste restano vincolate al Wi-Fi della camera, che non ha internet
 - La chiave di sessione resta nelle preferenze private dell'app e non viene inclusa nei backup cloud
 - L'hotspot della dashcam non ha internet: l'app associa le richieste alla rete Wi-Fi, così Android non le manda sui dati mobili
 

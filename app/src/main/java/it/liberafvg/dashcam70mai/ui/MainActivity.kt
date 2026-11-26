@@ -41,6 +41,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val localNetworkPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Pair anyway: the diagnostics show whether the permission was granted.
+        viewModel.startPairing()
+    }
+
+    /**
+     * Android 17+ gates LAN traffic behind ACCESS_LOCAL_NETWORK (dropped
+     * packets, no error). With targetSdk 35 it is normally granted with
+     * INTERNET; if it is not, ask once before pairing.
+     */
+    private fun pairWithLocalNetworkCheck() {
+        if (Build.VERSION.SDK_INT >= 37) {
+            val granted = ContextCompat.checkSelfPermission(
+                this, MainViewModel.LOCAL_NETWORK_PERMISSION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                localNetworkPermission.launch(MainViewModel.LOCAL_NETWORK_PERMISSION)
+                return
+            }
+        }
+        viewModel.startPairing()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshDiagnostics(waitMs = 2_000L)
@@ -56,7 +81,7 @@ class MainActivity : ComponentActivity() {
                     when (state.screen) {
                         Screen.Connect -> ConnectScreen(
                             state = state,
-                            onPair = { viewModel.startPairing() },
+                            onPair = { pairWithLocalNetworkCheck() },
                             onOpenSession = { viewModel.openExistingSession() },
                             onManualIpChange = viewModel::setManualIp,
                             onRefreshDiagnostics = { viewModel.refreshDiagnostics() },

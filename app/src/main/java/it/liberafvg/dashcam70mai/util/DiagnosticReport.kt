@@ -13,6 +13,8 @@ data class WifiDiagnostic(
     val bindMethod: String? = null,
     val bound: Boolean = false,
     val networkPermissionLikelyBlocked: Boolean = false,
+    val wifiNetwork: String? = null,
+    val vpnActive: Boolean = false,
     val notes: List<String> = emptyList()
 )
 
@@ -21,22 +23,36 @@ data class ProbeAttempt(
     val url: String,
     val bind: String,
     val outcome: String,
-    val kind: ErrorKind? = null
+    val kind: ErrorKind? = null,
+    val method: String = "GET",
+    val network: String? = null,
+    val durationMs: Long? = null,
+    val atMillis: Long? = null
 )
 
 object DiagnosticReport {
 
+    /**
+     * @param triedIps candidate addresses for this run (in order). The
+     *   addresses actually contacted are derived from [attempts].
+     * @param phase what the app is doing right now (shown while pairing,
+     *   so a report copied mid-way is not mistaken for a final one).
+     */
     fun format(
         appVersion: String,
         androidRelease: String,
         sdkInt: Int,
         wifi: WifiDiagnostic,
         triedIps: List<String>,
-        attempts: List<ProbeAttempt>
+        attempts: List<ProbeAttempt>,
+        phase: String? = null,
+        localNetworkPermission: String? = null,
+        droppedAttempts: Int = 0
     ): String {
         val lines = mutableListOf<String>()
         lines += "70mai Libera $appVersion"
         lines += "Android $androidRelease (SDK $sdkInt)"
+        if (!phase.isNullOrBlank()) lines += "Fase: $phase"
         lines += ""
         lines += "Wi-Fi trovato: ${yesNo(wifi.wifiFound)}"
         lines += "SSID: ${wifi.ssid?.takeIf { it.isNotBlank() && it != "<unknown ssid>" } ?: "non disponibile (serve il permesso posizione/dispositivi vicini, non è obbligatorio)"}"
@@ -46,27 +62,45 @@ object DiagnosticReport {
         lines += "Capacità INTERNET: ${flag(wifi.hasInternet)}"
         lines += "Capacità VALIDATED: ${flag(wifi.hasValidated)}"
         lines += "Dati mobili attivi: ${yesNo(wifi.mobileDataActive)}"
+        lines += "VPN attiva: ${yesNo(wifi.vpnActive)}"
         lines += "Reti visibili: ${wifi.networksCounted}"
+        lines += "Rete Wi-Fi scelta: ${wifi.wifiNetwork ?: "—"}"
         lines += "Binding: ${wifi.bindMethod ?: "—"} (attivo: ${yesNo(wifi.bound)})"
+        if (localNetworkPermission != null) lines += "Permesso rete locale: $localNetworkPermission"
         lines += "Permesso rete probabilmente bloccato: ${yesNo(wifi.networkPermissionLikelyBlocked)}"
         if (wifi.notes.isNotEmpty()) {
             lines += "Note:"
             wifi.notes.forEach { lines += "  - $it" }
         }
         lines += ""
-        lines += "Indirizzi provati: ${triedIps.joinToString(", ").ifBlank { "—" }}"
+        lines += "Indirizzi candidati: ${triedIps.joinToString(", ").ifBlank { "—" }}"
+        val contacted = attempts.map { it.ip }.filter { CameraIps.isIpv4(it) }.distinct()
+        lines += "Indirizzi contattati: ${contacted.joinToString(", ").ifBlank { "—" }}"
         if (attempts.isEmpty()) {
-            lines += "Nessun tentativo HTTP registrato."
+            lines += if (triedIps.isEmpty()) {
+                "Nessun tentativo ancora: tocca Associa per provare la connessione."
+            } else {
+                "Nessun tentativo registrato finora."
+            }
         } else {
-            lines += "Tentativi:"
-            attempts.forEach { attempt ->
-                val kind = attempt.kind?.name ?: "—"
-                lines += "  - ${attempt.ip} via ${attempt.bind}: ${attempt.outcome} [$kind]"
-                lines += "    ${attempt.url}"
+            lines += "Tentativi (${attempts.size + droppedAttempts}):"
+            attempts.forEachIndexed { index, attempt ->
+                if (droppedAttempts > 0 && index == 40) {
+                    lines += "  … $droppedAttempts tentativi intermedi omessi …"
+                }
+                val kind = attempt.kind?.name ?: "OK"
+                val time = attempt.atMillis?.let { clock(it) + " " }.orEmpty()
+                val took = attempt.durationMs?.let { " ($it ms)" }.orEmpty()
+                lines += "  - $time${attempt.method} ${attempt.url}"
+                lines += "    via ${attempt.bind}${attempt.network?.let { ", $it" }.orEmpty()}"
+                lines += "    → ${attempt.outcome}$took [$kind]"
             }
         }
         return lines.joinToString("\n")
     }
+
+    private fun clock(millis: Long): String =
+        java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ITALY).format(java.util.Date(millis))
 
     fun userMessage(
         wifi: WifiDiagnostic,
@@ -78,6 +112,11 @@ object DiagnosticReport {
         }
         if (!wifi.wifiFound) {
             return "Non vedo una rete Wi-Fi della dashcam. Collegati a 70mai_T800E_xxxx dalle impostazioni e lascia la connessione attiva anche se Android dice che è senza internet."
+        }
+        val tcpOk = attempts.any { it.method == "CONNECT" && it.kind == null }
+        val anyHttp = attempts.any { it.outcome.startsWith("HTTP") }
+        if (tcpOk && !anyHttp) {
+            return "La dashcam accetta la connessione ma non risponde alle richieste. Spegni e riaccendi il suo Wi-Fi, poi riprova. Se succede di nuovo, tocca Copia nella diagnostica e incolla il testo in chat."
         }
         val raw = pairingException.orEmpty()
         if (raw.contains("timed out", ignoreCase = true) && attempts.any { it.kind == null || it.outcome.contains("HTTP", ignoreCase = true) && !it.outcome.contains("fallito", ignoreCase = true) }) {

@@ -2,7 +2,9 @@ package it.liberafvg.dashcam70mai.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.trunone.mai70protocol.Mai70Exception
@@ -61,9 +63,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val download: StateFlow<DownloadUiState> = DownloadService.state
 
     private var countdownJob: Job? = null
+    private var diagnosticsJob: Job? = null
+
+    /** Context of the current/last run, so the report can be rebuilt live. */
+    @Volatile
+    private var reportWifi: WifiDiagnostic = WifiDiagnostic(wifiFound = false)
+    @Volatile
+    private var reportCandidates: List<String> = emptyList()
+    @Volatile
+    private var reportPhase: String? = null
 
     init {
+        // Every HTTP/TCP attempt refreshes the diagnostics text immediately,
+        // so a report copied while pairing is still running is accurate.
+        viewModelScope.launch {
+            app.transport.attemptsFlow.collect { attempts ->
+                _state.update { it.copy(diagnosticText = buildReport(attempts)) }
+            }
+        }
         refreshDiagnostics(waitMs = 1_500L)
+    }
+
+    private fun publishReport(
+        wifi: WifiDiagnostic = reportWifi,
+        candidates: List<String> = reportCandidates,
+        phase: String? = reportPhase
+    ) {
+        reportWifi = wifi
+        reportCandidates = candidates
+        reportPhase = phase
+        _state.update { it.copy(diagnosticText = buildReport(app.transport.attempts)) }
     }
 
     fun setManualIp(value: String) {
@@ -73,10 +102,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDiagnostics(waitMs: Long = 4_000L) {
         if (_state.value.pairing) return
-        viewModelScope.launch {
+        diagnosticsJob?.cancel()
+        diagnosticsJob = viewModelScope.launch {
             if (_state.value.pairing) return@launch
             _state.update { it.copy(diagnosing = true) }
-            app.transport.clearAttempts()
+            // The attempts of the last pairing are kept: coming back from
+            // Settings or from the chat app (onResume) must not wipe them.
             val wifi = runCatching { app.cameraNetwork.refresh(waitMs) }
                 .getOrElse { err ->
                     WifiDiagnostic(
@@ -85,13 +116,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         networkPermissionLikelyBlocked = ConnectionErrors.classify(err) == ErrorKind.PERMISSION
                     )
                 }
-            _state.update {
-                it.copy(
-                    diagnosing = false,
-                    mobileDataActive = wifi.mobileDataActive,
-                    diagnosticText = buildReport(wifi, emptyList(), app.transport.attempts.toList())
-                )
-            }
+            if (_state.value.pairing) return@launch
+            _state.update { it.copy(diagnosing = false, mobileDataActive = wifi.mobileDataActive) }
+            publishReport(
+                wifi = wifi,
+                phase = if (app.transport.attempts.isEmpty()) "rete aggiornata" else "rete aggiornata; tentativi dell'ultima associazione qui sotto"
+            )
         }
     }
 
@@ -121,7 +151,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     diagnosing = true
                 )
             }
+            diagnosticsJob?.cancel()
             app.transport.clearAttempts()
+            publishReport(candidates = emptyList(), phase = "cerco il Wi-Fi della dashcam…")
             try {
                 val wifi = app.cameraNetwork.refresh(waitMs = 5_000L)
                 val candidates = CameraIps.candidates(
@@ -129,30 +161,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     gateway = wifi.gateway,
                     phoneIpv4 = wifi.phoneIpv4
                 )
-                _state.update {
-                    it.copy(
-                        diagnosing = false,
-                        mobileDataActive = wifi.mobileDataActive,
-                        diagnosticText = buildReport(wifi, candidates, app.transport.attempts.toList())
-                    )
-                }
+                _state.update { it.copy(mobileDataActive = wifi.mobileDataActive) }
+                publishReport(wifi, candidates, "provo gli indirizzi (TCP porta 80, poi HTTP)…")
                 if (wifi.networkPermissionLikelyBlocked) {
                     failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
                     return@launch
                 }
                 val host = findReachableHost(candidates)
-                val attempts = app.transport.attempts.toList()
-                _state.update {
-                    it.copy(diagnosticText = buildReport(wifi, candidates, attempts))
-                }
+                _state.update { it.copy(diagnosing = false) }
                 if (host == null) {
-                    failPairing(DiagnosticReport.userMessage(wifi, attempts), wifi, candidates)
+                    failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
                     return@launch
                 }
+                publishReport(phase = "dashcam trovata su $host: associazione (BindByBanya)…")
                 val clientIp = app.cameraNetwork.lastSnapshot.phoneIpv4 ?: "192.168.0.2"
                 val client = app.newClient(host)
                 val token = client.pair(
                     onWaitingForButton = {
+                        publishReport(phase = "attendo il tasto power sulla dashcam (UserconfirmByBanya)…")
                         startCountdown(PAIR_SECONDS)
                     },
                     maxAttempts = PAIR_SECONDS,
@@ -160,10 +186,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     clientIp = clientIp
                 )
                 countdownJob?.cancel()
-                _state.update {
-                    it.copy(diagnosticText = buildReport(app.cameraNetwork.lastSnapshot, candidates, app.transport.attempts.toList()))
-                }
+                publishReport(wifi = app.cameraNetwork.lastSnapshot, phase = "associazione completata")
                 if (token.isBlank()) {
+                    publishReport(phase = "associazione senza chiave di sessione")
                     _state.update {
                         it.copy(
                             pairing = false,
@@ -184,10 +209,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshFiles(showError = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Mai70PairingException) {
                 countdownJob?.cancel()
                 val wifi = app.cameraNetwork.lastSnapshot
-                val attempts = app.transport.attempts.toList()
+                val attempts = app.transport.attempts
                 failPairing(
                     DiagnosticReport.userMessage(wifi, attempts, e.message),
                     wifi,
@@ -196,13 +223,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 countdownJob?.cancel()
                 val wifi = app.cameraNetwork.lastSnapshot
-                val attempts = app.transport.attempts.toList() + ProbeAttempt(
-                    ip = app.currentHost,
-                    url = "pair()",
-                    bind = "client",
-                    outcome = ConnectionErrors.formatException(e),
-                    kind = ConnectionErrors.classify(e)
+                app.transport.note(
+                    ProbeAttempt(
+                        ip = app.currentHost,
+                        url = "pair()",
+                        bind = "eccezione nell'app",
+                        outcome = ConnectionErrors.formatException(e),
+                        kind = ConnectionErrors.classify(e),
+                        method = "—",
+                        atMillis = System.currentTimeMillis()
+                    )
                 )
+                val attempts = app.transport.attempts
                 failPairing(
                     DiagnosticReport.userMessage(wifi, attempts, e.message),
                     wifi,
@@ -352,40 +384,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshDiagnostics()
     }
 
+    /**
+     * 1. TCP connect to port 80 on every candidate (3 s each), through the
+     *    camera Wi-Fi. 2. On the first address that accepts, a short
+     *    `GET /` and an unsigned `getfilecount.cgi` (read-only), only to log
+     *    how the web server answers: the TCP connection alone is enough to
+     *    go on with pairing. 3. If no address accepts TCP, one HTTP GET to
+     *    the first candidate on both paths, to record the exact error.
+     *
+     * In 0.1.1 the only check was `GET /` with the download client (read
+     * timeout 5 minutes) and the report was rebuilt only at the end, so the
+     * app could sit for minutes showing "Nessun tentativo HTTP registrato".
+     */
     private suspend fun findReachableHost(candidates: List<String>): String? {
+        val accepting = mutableListOf<String>()
         for (ip in candidates) {
-            val rootOk = app.transport.probeReachable(ip)
-            if (rootOk) return ip
-            val cgiOk = app.transport.probeReachableCgi(ip)
-            if (cgiOk) return ip
+            publishReport(phase = "TCP $ip:80…")
+            if (app.transport.tcpProbe(ip, port = 80, timeoutMs = 3_000)) {
+                accepting += ip
+                break
+            }
         }
-        return null
+        val host = accepting.firstOrNull()
+        if (host != null) {
+            publishReport(phase = "HTTP di prova su $host…")
+            app.transport.probeHttp("http://$host/")
+            val ts = System.currentTimeMillis() / 1000L
+            app.transport.probeHttp("http://$host/cgi-bin/getfilecount.cgi?-timestamp=$ts")
+            return host
+        }
+        val first = candidates.firstOrNull() ?: return null
+        publishReport(phase = "nessuna risposta TCP: HTTP di controllo su $first…")
+        val code = app.transport.probeHttp("http://$first/")
+        return if (code != null) first else null
     }
 
     private fun failPairing(message: String, wifi: WifiDiagnostic, candidates: List<String>) {
+        reportWifi = wifi
+        reportCandidates = candidates
+        reportPhase = "associazione non riuscita: $message"
         _state.update {
             it.copy(
                 pairing = false,
                 secondsLeft = null,
                 diagnosing = false,
                 error = message,
-                diagnosticText = buildReport(wifi, candidates, app.transport.attempts.toList())
+                diagnosticText = buildReport(app.transport.attempts)
             )
         }
     }
 
-    private fun buildReport(
-        wifi: WifiDiagnostic,
-        triedIps: List<String>,
-        attempts: List<ProbeAttempt>
-    ): String {
+    private fun localNetworkPermission(): String {
+        if (Build.VERSION.SDK_INT < 37) return "non previsto prima di Android 17"
+        val granted = ContextCompat.checkSelfPermission(
+            app, LOCAL_NETWORK_PERMISSION
+        ) == PackageManager.PERMISSION_GRANTED
+        return if (granted) "concesso" else "NEGATO (Impostazioni > App > 70mai Libera > Autorizzazioni > Dispositivi nelle vicinanze)"
+    }
+
+    private fun buildReport(attempts: List<ProbeAttempt>): String {
         return DiagnosticReport.format(
             appVersion = BuildConfig.VERSION_NAME,
             androidRelease = Build.VERSION.RELEASE,
             sdkInt = Build.VERSION.SDK_INT,
-            wifi = wifi,
-            triedIps = triedIps,
-            attempts = attempts
+            wifi = reportWifi,
+            triedIps = reportCandidates,
+            attempts = attempts,
+            phase = reportPhase,
+            localNetworkPermission = localNetworkPermission(),
+            droppedAttempts = app.transport.droppedAttempts
         )
     }
 
@@ -418,5 +485,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val PAIR_SECONDS = 30
+        const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

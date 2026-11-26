@@ -50,3 +50,25 @@ Interventi:
 - Per permettere l'HTTP verso un gateway rilevato automaticamente (non solo `192.168.0.1`), il `network_security_config` consente il cleartext in generale. L'app non fa richieste verso internet e il traffico è vincolato al Wi-Fi della camera.
 
 Resta da verificare sulla T800E vera: binding con 4G acceso, eventuale indirizzo del gateway diverso da `192.168.0.1`, e i download dei file grandi.
+
+## 0.1.2 — perché non partiva nessuna richiesta HTTP
+
+Test della 0.1.1 su un telefono Android (GrapheneOS, Android 17 / SDK 37, dati mobili accesi): Wi-Fi trovato, gateway `192.168.0.1`, binding attivo, ma la diagnostica diceva «Indirizzi provati: 192.168.0.1, 192.168.1.1, 192.168.43.1, 10.0.0.1 — Nessun tentativo HTTP registrato».
+
+Cause trovate nel codice:
+
+1. **Sonda bloccante.** Prima di associare, `findReachableHost` faceva `GET http://IP/` con il client OkHttp dei download (`readTimeout` 5 minuti, `retryOnConnectionFailure`), poi ripeteva la richiesta con `network.openConnection` (30 s) e infine chiamava `BindByBanya.cgi` senza parametri. Se la camera accetta la connessione ma non risponde a `/` (comune sui server CGI delle dashcam), ogni indirizzo poteva tenere l'app ferma per minuti. Un tentativo viene scritto solo quando finisce, quindi nel frattempo non c'era niente da mostrare.
+2. **Diagnostica non collegata al client in tempo reale.** Il testo veniva costruito una volta subito dopo il rilevamento del Wi-Fi (con gli indirizzi *candidati* etichettati come «provati» e la lista tentativi ancora vuota) e poi soltanto alla fine della sonda. Il testo copiato durante l'attesa era quindi una fotografia di prima di qualsiasi richiesta.
+3. **Tentativi cancellati.** `onResume` chiama `refreshDiagnostics`, che svuotava i tentativi registrati: uscendo e rientrando nell'app (impostazioni Wi-Fi, chat) si perdeva il registro dell'ultima associazione.
+
+Altre ipotesi controllate e scartate: il cleartext è permesso (`base-config cleartextTrafficPermitted="true"`); non c'è nessun `InetAddress.isReachable`/ICMP; la libreria usa solo il nostro `HttpTransport` (nessuna socket propria, `AndroidNetworkTransport` non è usato dall'app). Con `targetSdk` 35 il permesso `ACCESS_LOCAL_NETWORK` di Android 17 è concesso insieme a `INTERNET`, ma ora viene mostrato nella diagnostica e richiesto se risulta negato (se mancasse, i pacchetti verso la LAN vengono scartati in silenzio e si vedrebbero solo timeout).
+
+Interventi:
+
+- Sonda nuova: connessione TCP alla porta 80 di ogni candidato tramite `network.socketFactory` (3 s), poi sul primo che accetta `GET /` e `getfilecount.cgi` non firmato (sola lettura, 4 s connessione / 5 s risposta), solo per registrare come risponde il server. Se nessun indirizzo accetta TCP, un `GET /` di controllo sul primo candidato. Non si chiama più `BindByBanya.cgi` senza parametri.
+- Timeout per tipo di chiamata: CGI 8 s / 15 s, download 10 s / 5 min, `retryOnConnectionFailure` disattivato. Il ripiego su `network.openConnection` si usa solo se OkHttp non ha ricevuto alcuna risposta HTTP.
+- Ogni tentativo registra ora, metodo (`CONNECT`, `GET`, `HEAD`), URL, percorso (`okhttp+socketFactory`, `network.openConnection`, `TCP socketFactory`), rete usata (tipo, `netId`, se il processo è vincolato a quella rete), esito (codice HTTP con estratto del corpo, oppure classe ed eccezione completa) e durata in ms. Le eccezioni vengono catturate come `Throwable`.
+- Il registro è un `StateFlow`: la diagnostica si aggiorna a ogni tentativo e mostra la «Fase» corrente. Righe «Indirizzi candidati» e «Indirizzi contattati» separate. Elenco di tutte le reti con trasporti, IPv4, interfaccia e flag VPN. Massimo 150 tentativi (i primi 40 e gli ultimi, durante il polling di `UserconfirmByBanya`).
+- `refreshDiagnostics` non svuota più i tentativi; viene annullata quando parte un'associazione.
+
+Verifica: test unitari dell'app (28) e della libreria (16) passano. Un tentativo di prova sull'emulatore con una finta dashcam non è andato a buon fine (l'emulatore non si avvia su questa macchina), quindi il comportamento va confermato sulla T800E.

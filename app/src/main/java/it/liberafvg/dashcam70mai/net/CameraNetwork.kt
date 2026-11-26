@@ -72,7 +72,7 @@ class CameraNetwork(context: Context) {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .retryOnConnectionFailure(false)
         .proxy(Proxy.NO_PROXY)
         .dns(LiteralDns)
         .build()
@@ -142,6 +142,25 @@ class CameraNetwork(context: Context) {
 
     fun okHttp(): OkHttpClient? = boundClient
 
+    /**
+     * Human-readable label of the network a request used, e.g.
+     * "Wi-Fi net 105, processo vincolato: sì".
+     */
+    fun describe(network: Network?): String {
+        if (network == null) return "nessuna rete (predefinita del sistema)"
+        val cm = connectivity ?: return "net $network"
+        val caps = try { cm.getNetworkCapabilities(network) } catch (_: Exception) { null }
+        val kind = when {
+            caps == null -> "rete persa"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULARE"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            else -> "altro"
+        }
+        val processNet = try { cm.boundNetworkForProcess } catch (_: Exception) { null }
+        return "$kind net $network, processo vincolato: ${if (processNet == network) "sì" else "no (${processNet ?: "nessuno"})"}"
+    }
+
     fun network(): Network? = boundNetwork
 
     fun bind(): Boolean = bind(lastSnapshot)
@@ -188,6 +207,13 @@ class CameraNetwork(context: Context) {
         @Suppress("DEPRECATION")
         val all = (cm.allNetworks.toList() + requested.keys).distinct()
         val notes = mutableListOf<String>()
+        for (network in all) {
+            val caps = cm.getNetworkCapabilities(network)
+            val link = cm.getLinkProperties(network)
+            notes += "rete $network: " + transportsOf(caps) +
+                ", IPv4 ${ipv4Of(link) ?: "—"}, iface ${link?.interfaceName ?: "—"}" +
+                if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) " (VPN)" else ""
+        }
         var best: ScoredWifi? = null
         for (network in all) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
@@ -221,6 +247,8 @@ class CameraNetwork(context: Context) {
             networksCounted = all.size,
             bindMethod = lastSnapshot.bindMethod,
             bound = boundNetwork != null,
+            wifiNetwork = describe(best.network),
+            vpnActive = all.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
             notes = notes
         )
     }
@@ -266,6 +294,20 @@ class CameraNetwork(context: Context) {
             hasValidated = hasValidated,
             ssid = ssidOf(caps)
         )
+    }
+
+    private fun transportsOf(caps: NetworkCapabilities?): String {
+        if (caps == null) return "nessuna capacità"
+        val parts = mutableListOf<String>()
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "Wi-Fi"
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "cellulare"
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) parts += "VPN"
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "ethernet"
+        if (parts.isEmpty()) parts += "altro"
+        val flags = mutableListOf<String>()
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) flags += "INTERNET"
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) flags += "VALIDATED"
+        return parts.joinToString("+") + if (flags.isEmpty()) "" else " [" + flags.joinToString(",") + "]"
     }
 
     private fun ipv4Of(link: LinkProperties?): String? {
