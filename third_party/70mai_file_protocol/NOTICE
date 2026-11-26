@@ -1,0 +1,20 @@
+70mai-protocol (70mai_file_protocol)
+Upstream: https://github.com/trunone/70mai_file_protocol
+Commit: see UPSTREAM_COMMIT
+License: GNU General Public License v3.0, as stated in the upstream README.
+(The upstream repository does not include a LICENSE file; the README declares GPLv3.)
+
+This directory contains a vendored copy of the core and android modules,
+with the following local adaptations documented in ../../BUILD-NOTES.md:
+
+- Gradle files rewritten to use the same AGP / Kotlin versions as 70mai Libera
+  (the original project uses a version catalog and is not published on Maven/JitPack).
+- Optional clientIp parameter on pair()/register(), so the phone can register
+  with its real Wi-Fi address instead of the hard-coded 192.168.0.2.
+- Broader camera Wi-Fi detection in AndroidNetworkTransport when DHCP is not
+  reported as 192.168.0.1.
+- Library AndroidManifest no longer sets android:usesCleartextTraffic on
+  <application>, so cleartext HTTP can be limited to 192.168.0.1.
+
+The sample app from upstream was not included (it depends on Google Material
+components, which this project avoids).

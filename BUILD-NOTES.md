@@ -1,0 +1,35 @@
+# Note di compilazione — 70mai Libera 0.1.0
+
+## Libreria `70mai_file_protocol`
+
+- Sorgente: https://github.com/trunone/70mai_file_protocol
+- Commit vendored: vedi `third_party/70mai_file_protocol/UPSTREAM_COMMIT` (`4ff844f9cabda31cf4f006954b8cb80c5b1e71ad`, 18 ottobre 2026).
+- Non è pubblicata su Maven Central né su JitPack (nessuna release). È inclusa come moduli Gradle `:protocol-core` e `:protocol-android`.
+- Licenza dichiarata nel README a monte: GNU GPL-3.0, compatibile con questa app. Il repository a monte non contiene un file `LICENSE`.
+- L'app di esempio a monte non è stata inclusa perché dipende da `com.google.android.material`.
+
+### Cosa compilava già
+
+Il codice Kotlin di `core` e `android` è stato ripreso così com'è, a parte le adattazioni sotto. I test JUnit della libreria (`Mai70ProtocolTest`, `Mai70ClientTest`, `Mai70AuthTest`) restano nel modulo `:protocol-core` e vengono eseguiti in compilazione.
+
+### Adattamenti locali (ragionevoli)
+
+1. **Gradle.** I file di build originali usano un version catalog (AGP 8.3.2, Kotlin 1.9.22) e un `local.properties` con `sdk.dir=/opt/android-sdk`. Sono stati riscritti per allinearsi all'app (AGP 8.7.3, Kotlin 2.0.21, JDK 17, `sdk.dir=/percorso/android-sdk`).
+2. **`clientIp` in `pair()` / `register()`.** A monte `pair()` registra sempre il client come `192.168.0.2`. È stato aggiunto un parametro opzionale (valore predefinito invariato) così l'app può passare l'indirizzo IPv4 reale del telefono sulla rete della dashcam.
+3. **Rilevamento Wi-Fi.** `AndroidNetworkTransport` a monte associa la socket solo se il DHCP coincide con `192.168.0.1`. È stato aggiunto un ripiego: rete Wi-Fi sulla stessa sottorete e, in alternativa, rete Wi-Fi senza capacità `INTERNET` (tipica dell'hotspot della dashcam). Non si richiede la capacità internet, come previsto.
+4. **Cleartext HTTP.** Il manifest a monte impostava `android:usesCleartextTraffic="true"` su tutta l'applicazione. Nel modulo venduto quella riga è stata tolta. L'app permette l'HTTP in chiaro solo verso `192.168.0.1` tramite `network_security_config.xml`.
+
+I file Kotlin di protocollo (endpoint CGI, firma MD5, parser JSON) non sono stati reinventati.
+
+## Cosa non è stato provato su una dashcam vera
+
+Questa versione è stata compilata e testata solo con test automatici (firma, URL, parser della lista file, formattazione di date e dimensioni). Non c'era una T800E collegata, quindi restano da verificare sul telefono:
+
+- associazione reale (BindByBanya + pressione del tasto power entro 30 secondi)
+- binding della rete Wi-Fi con i dati mobili accesi
+- elenco, download ed eliminazione dei file sulla microSD
+- pause della registrazione in modalità album e relativa ripresa
+- tempi e stabilità dei file video grandi
+- comportamento su GrapheneOS / Pixel e su telefoni con meno memoria
+
+Se l'associazione o la lista falliscono, il primo controllo è essere collegati al Wi-Fi `70mai_T800E_xxxx` e avere accettato che la rete è senza internet.

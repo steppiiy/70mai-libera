@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">70mai Libera</string>
+    <string name="download_channel_name">Download dalla dashcam</string>
+    <string name="download_notification_title">Download in corso</string>
+</resources>
