@@ -139,3 +139,30 @@ Il segreto che autorizza la camera **sta sui server 70mai**, non nel dispositivo
 2. Se entrambe sono chiuse, l'unica strada per l'associazione resta il Bluetooth con il cloud 70mai: o si accetta una prima associazione con l'app ufficiale (che richiede un account) e poi si studia se riusare `wifiPublicKey`+`userId` per `SecretKeyConfirm.cgi` dalla nostra app, oppure si rinuncia all'obiettivo «senza app ufficiale» per la T800E.
 
 Materiali di analisi non inclusi nel repository.
+
+## 0.1.5 — RTSP: cosa dice l'app ufficiale e sonda diagnostica
+
+Prova della 0.1.4 sulla T800E: porta **554 aperta** (connessa in 9 ms), porta **23 (telnet) rifiutata** (ECONNREFUSED). La porta 80 resta bloccata (403 su `/`, `-6677` sulle cgi non firmate, `BindByBanya` 200 vuoto). Quindi l'unica porta non-HTTP aperta è l'RTSP.
+
+### Cosa rivela l'app ufficiale sull'RTSP (decompilata)
+
+- L'unico URL RTSP nel codice è `rtsp://192.168.0.1:554/livestream/12` (`com/banyac/midrive/app/debug/e.java`, e `constants/c.w2()`): **flusso principale** `:554/livestream/12`, **flusso secondario** `:554/livestream/13`. L'host viene da `u.k()` (l'IP della camera).
+- **Nessun token né autenticazione nell'URL**: l'app passa l'URL così com'è al player (ijkplayer, `RtspMediaController`). Durante la guida iniziale (controllo angolo camera, `firstguide/Fragment/g0.java`) apre direttamente `c.v2()` = `rtsp://192.168.0.1:554/livestream/12`.
+- L'RTSP è **solo diretta**: i file registrati si scaricano via HTTP (cgi), non via RTSP. Non esistono URL RTSP con percorso di file.
+- Esistono però cgi di contorno — `getstreamlicensed.cgi`, `setwifistream.cgi`, `setremoteliveenable.cgi` (`constants/c.java`) — che potrebbero dover abilitare o licenziare lo streaming **prima** della diretta. Sono richieste **firmate**, quindi richiederebbero il token di sessione (cioè l'associazione). Non è certo che la T800E serva l'RTSP senza una di queste: lo dirà la sonda.
+
+### Sonda aggiunta (0.1.5)
+
+`CameraRtsp` parla RTSP 1.0 in chiaro (RFC 2326) su una socket legata al Wi-Fi della camera, senza librerie esterne:
+- `OPTIONS rtsp://ip:554/` una volta (per leggere `Server` e i metodi in `Public`).
+- `DESCRIBE` con `Accept: application/sdp` su un elenco di percorsi 70mai/HiSilicon/Novatek: `/livestream/12`, `/livestream/13`, `/livestream/11`, `/liveRTSP/av4`, `/`, `/live`, `/stream`, `/main`, `/sub`, `/ch0`, `/cam1/h264`, `/h264`, `/media/stream1`.
+- Per ogni richiesta registra riga di stato, intestazioni utili (`Server`, `Public`, `WWW-Authenticate`, `Content-Base`, `Content-Type`, `Content-Length`) e fino a ~1500 caratteri dell'SDP. Si ferma al primo `DESCRIBE` con 200, ma tiene quanto già registrato. Timeout brevi (3 s connessione, 5 s lettura).
+- Si avvia da sola dopo un'associazione fallita (la porta 554 è aperta) e da un pulsante «Prova video (RTSP)» in Diagnostica.
+
+Interpretazione attesa dei risultati:
+- **DESCRIBE 200 + SDP con `m=video`**: il flusso è raggiungibile senza associazione; varrebbe la pena implementare un player RTSP (prossimo passo, non in questa versione).
+- **401/403 con `WWW-Authenticate`**: l'RTSP richiede autenticazione → serve comunque passare dall'associazione/Bluetooth.
+- **454/455/4xx senza SDP**: il server c'è ma vuole prima un `setwifistream.cgi`/`getstreamlicensed.cgi` firmato → serve il token.
+- **Nessuna risposta**: l'RTSP è aperto solo a livello TCP ma non serve flussi in questo stato.
+
+Non è stato implementato alcun player: la 0.1.5 raccoglie solo la diagnostica.

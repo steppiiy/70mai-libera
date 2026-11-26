@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                             onOpenSession = { viewModel.openExistingSession() },
                             onManualIpChange = viewModel::setManualIp,
                             onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
+                            onTestRtsp = { viewModel.testRtsp() },
                             onCopied = { viewModel.markCopied() }
                         )
                         Screen.Files -> FileListScreen(

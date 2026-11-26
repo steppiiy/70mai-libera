@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Diagnostica: nuovo pulsante «Prova video (RTSP)» e prova automatica dopo un'associazione fallita. L'app parla RTSP in chiaro (senza librerie) con la dashcam su porta 554: manda OPTIONS e poi DESCRIBE su più percorsi noti (tra cui /livestream/12 e /livestream/13 usati dall'app ufficiale) e registra riga di stato, intestazioni (Server, Public, WWW-Authenticate, Content-Base) e un estratto dell'SDP.
+- Serve a capire se il video in diretta è raggiungibile senza associazione, dato che la porta 554 della T800E risulta aperta.
+
 ## 0.1.4
 
 - Diagnostica: durante la ricerca prova anche le porte 554 (RTSP) e 23 (telnet) della dashcam (solo connessione, nessun dato), per capire se c'è una via ai file quando l'associazione via Wi-Fi è bloccata.

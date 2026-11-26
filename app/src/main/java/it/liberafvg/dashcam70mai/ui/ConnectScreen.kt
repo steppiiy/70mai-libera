@@ -42,6 +42,7 @@ fun ConnectScreen(
     onOpenSession: () -> Unit,
     onManualIpChange: (String) -> Unit,
     onRefreshDiagnostics: () -> Unit,
+    onTestRtsp: () -> Unit,
     onCopied: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -189,6 +190,9 @@ fun ConnectScreen(
                     }
                     OutlinedButton(onClick = onRefreshDiagnostics, enabled = !state.diagnosing && !state.pairing) {
                         Text("Aggiorna")
+                    }
+                    OutlinedButton(onClick = onTestRtsp, enabled = !state.rtspTesting && !state.pairing) {
+                        Text(if (state.rtspTesting) "Provo video…" else "Prova video (RTSP)")
                     }
                 }
             }

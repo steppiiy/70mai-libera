@@ -22,6 +22,7 @@ import it.liberafvg.dashcam70mai.util.ErrorKind
 import it.liberafvg.dashcam70mai.util.ProbeAttempt
 import it.liberafvg.dashcam70mai.util.ResultCodes
 import it.liberafvg.dashcam70mai.net.CameraPairing
+import it.liberafvg.dashcam70mai.net.CameraRtsp
 import com.github.trunone.mai70protocol.models.Authority
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import kotlinx.coroutines.Job
@@ -51,7 +52,8 @@ data class UiState(
     val diagnosticText: String = "",
     val manualIp: String = "",
     val mobileDataActive: Boolean = false,
-    val phase: String? = null
+    val phase: String? = null,
+    val rtspTesting: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -197,6 +199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val outcome = pairing.run()
                 if (outcome is CameraPairing.Outcome.Failed) {
+                    // L'associazione Wi-Fi è bloccata su questi modelli: provo
+                    // il video RTSP, che l'app ufficiale apre senza token.
+                    runRtspProbe(host)
                     failPairing(pairingMessage(outcome), app.cameraNetwork.lastSnapshot, candidates)
                     return@launch
                 }
@@ -443,6 +448,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         publishReport(phase = "nessuna risposta TCP: HTTP di controllo su $first…")
         val code = app.transport.probeHttp("http://$first/")
         return if (code != null) first else null
+    }
+
+    /**
+     * Raw RTSP OPTIONS/DESCRIBE diagnostic on port 554, over the bound Wi-Fi
+     * socket. Can be launched on its own from the Diagnostica button.
+     */
+    fun testRtsp() {
+        if (_state.value.pairing || _state.value.rtspTesting) return
+        viewModelScope.launch {
+            _state.update { it.copy(rtspTesting = true) }
+            try {
+                val wifi = app.cameraNetwork.refresh(waitMs = 3_000L)
+                val candidates = CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                val host = candidates.firstOrNull { app.transport.tcpProbe(it, port = 554, timeoutMs = 2_000) }
+                reportWifi = wifi
+                reportCandidates = candidates
+                if (host == null) {
+                    publishReport(phase = "nessuna dashcam con la porta 554 aperta")
+                } else {
+                    runRtspProbe(host)
+                }
+            } finally {
+                _state.update { it.copy(rtspTesting = false) }
+            }
+        }
+    }
+
+    private suspend fun runRtspProbe(host: String) {
+        val rtsp = CameraRtsp(
+            socketFactoryProvider = { app.cameraNetwork.network()?.socketFactory },
+            note = { app.transport.note(it) },
+            onPhase = { phase -> publishReport(phase = phase) }
+        )
+        val result = rtsp.probe(host)
+        val summary = when {
+            result.describeOk -> "RTSP: la dashcam ha descritto un flusso su ${result.okPath}. Il video in diretta potrebbe funzionare senza associazione."
+            result.reachable -> "RTSP: il server risponde ma non ha dato un flusso (DESCRIBE non riuscito su tutti i percorsi provati)."
+            else -> "RTSP: nessuna risposta sulla porta 554."
+        }
+        noteApp(host, summary)
+        publishReport(phase = summary)
     }
 
     /** Records what the app decided (not a network call) in the attempt log. */
