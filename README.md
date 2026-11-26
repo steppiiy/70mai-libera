@@ -11,7 +11,7 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 
 ## Installazione (sideload)
 
-1. Copia l'APK sul telefono (`70mai-libera-0.1.3.apk`).
+1. Copia l'APK sul telefono (`70mai-libera-0.1.4.apk`).
 2. Aprilo con Gestione file o dal browser da cui l'hai scaricato.
 3. Se Android lo chiede, consenti l'installazione da fonti sconosciute per quell'app (file manager o browser).
 4. Installa e apri **70mai Libera**.

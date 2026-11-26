@@ -431,6 +431,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.transport.probeHttp("http://$host/")
             val ts = System.currentTimeMillis() / 1000L
             app.transport.probeHttp("http://$host/cgi-bin/getfilecount.cgi?-timestamp=$ts")
+            // Diagnostica: alcune 70mai espongono RTSP (554) o telnet (23)
+            // senza associazione. Serve a capire se c'è una via ai file
+            // quando l'associazione via Wi-Fi è bloccata (vedi BUILD-NOTES 0.1.3b).
+            publishReport(phase = "sondo altre porte della dashcam (554, 23)…")
+            app.transport.tcpProbe(host, port = 554, timeoutMs = 2_000)
+            app.transport.tcpProbe(host, port = 23, timeoutMs = 2_000)
             return host
         }
         val first = candidates.firstOrNull() ?: return null

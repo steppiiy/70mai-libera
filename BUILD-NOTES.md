@@ -100,3 +100,42 @@ Difetti della libreria vendorizzata (`Mai70Auth.pair`), ora non più usata per l
 ### Se la T800E risponde ancora con un corpo vuoto
 
 L'ipotesi più probabile è che sulla T800 l'autorizzazione iniziale passi dal Bluetooth (come dice il manuale) e che `BindByBanya` via HTTP sia disattivato o richieda un passaggio precedente. Prossimi passi possibili: catturare il traffico dell'app ufficiale (mitmproxy come proxy HTTP del Wi-Fi, come su alu.dog), oppure verificare se la camera era già associata all'app ufficiale e serve scollegarla o ripristinare il Wi-Fi.
+
+## 0.1.3b — perché la T800E non si associa via Wi-Fi: serve il Bluetooth (ricerca)
+
+Prova della 0.1.3 sulla T800E (modalità aereo + Wi-Fi): `BindByBanya.cgi` con la firma corretta e le intestazioni dell'app ufficiale ha risposto **HTTP 200 con corpo vuoto** per 30 secondi (server `thttpd/2.29 23May2018`, `Content-Type: text/plain`), senza mai chiedere conferma sul display. `getfilecount.cgi` senza firma → `{"ResultCode":"-6677"}` (non autorizzato). `GET /` → 403. È stato confermato che la camera **non è mai stata associata all'app ufficiale** (quindi nessun legame residuo).
+
+### Cosa ho esaminato
+
+Ho decompilato l'app ufficiale 70mai con jadx (`com.banyac.midrive.app.intl` 4.5.0, build 275, scaricata da APKPure; APK **non installata né eseguita**). File chiave: `com/banyac/dashcam/ble/*`, `com/banyac/dashcam/ui/activity/bind/ble/BleBindActivity.java`, `s1/c.java`, `com/banyac/dashcam/interactor/hisicardvapi/w0.java`, `com/banyac/dashcam/constants/c.java`. Fonti pubbliche a conferma: alu.dog, XuZhen86/70MaiM300Toolbox (+ issue #1), geo-chen/70mai (CVE-2025-11942), manuale T800 e scheda FCC 2AOK9-T800E (BLE 5.0).
+
+### Il flusso reale dei modelli recenti (T800/T800E, A510, A810, M500, Omni…)
+
+L'associazione **non** è più il vecchio `BindByBanya` via Wi-Fi: quello è il percorso legacy (A500S/M300) e la T800E lo ignora (200 vuoto). I modelli nuovi si associano **prima via Bluetooth LE**, con un challenge-response verificato dal **cloud 70mai**:
+
+1. **BLE GATT.** Servizio `0000FD4E-0000-1000-8000-00805F9B34FB`; caratteristiche `00000001`, `00000002` (scrittura comandi), `00000010`, `00000011` (notifiche) — coppie in `com/banyac/dashcam/ble/g.java`. I pacchetti sono Protocol Buffers (`DashcamProtos.DashcamPacket`, `AuthenticationProtos`).
+2. **authSync (packet id 3).** Il telefono manda `SyncInfo` con lo `userId` dell'account 70mai e `AES(btAesKey, userId)`. La camera risponde con un `AuthInfo.encryptData` = **challenge**.
+3. **challengeAuth sul cloud.** Il telefono inoltra il challenge al server 70mai: `POST {base}/offlineDeviceApi/V3/challengeAuth` con `deviceId, btMac, wifiMac, ssid, challengeBody` e il token dell'account (`s1/c.java`). Il server risponde con `challengeRespBody`, `btAesKey` e **`wifiPublicKey`** (`AuthChallengeResponse`).
+4. **sendAuthResult (packet id 2).** Il telefono rimanda `challengeRespBody` alla camera via BLE; la camera autorizza e salva `btAesKey`/`wifiPublicKey`.
+5. **Wi-Fi autenticato.** Sui modelli nuovi la sessione Wi-Fi non usa `BindByBanya` ma `SecretKeyConfirm.cgi` (`constants/c.java`, `interactor/hisicardvapi/w0.java`): il telefono genera una chiave AES-128 casuale, cifra in **RSA/ECB/PKCS1Padding** con la `wifiPublicKey` la stringa `user=<userId>,source=wifi,aeskey=<aeskey>,ts=<ms>`, la invia a `SecretKeyConfirm.cgi` e riceve un `Token` (cifrato AES con quella aeskey). Quel Token firma poi le chiamate.
+
+### Conclusione decisiva
+
+Il segreto che autorizza la camera **sta sui server 70mai**, non nel dispositivo. Nel vecchio protocollo il sale (`73VpsAfdety8FDd0`) era dentro `libbanyackey.so` ed era replicabile offline; qui no: il `challengeRespBody` e la `wifiPublicKey` arrivano dal cloud dopo il login con un account 70mai. Senza quel giro (account + `challengeAuth`), la T800E risponde con corpo vuoto a `BindByBanya` e con `-6677` alle chiamate firmate. Un ripristino di fabbrica **non** aiuta, perché non è un legame residuo: è il meccanismo stesso.
+
+### Fattibilità in «70mai Libera» (senza librerie Google)
+
+- Crittografia e BLE: fattibili con le sole API standard. `javax.crypto`/`java.security` coprono RSA e AES; `android.bluetooth.BluetoothGatt` copre il BLE; i protobuf si possono generare o scrivere a mano. Nessuna libreria Google necessaria.
+- **Ostacolo insormontabile offline:** il passo 3 richiede un account 70mai e una chiamata al loro cloud, la cui risposta non è calcolabile sul telefono. Quindi «associazione 70mai-free» della T800E **non è realizzabile** replicando il protocollo. Stima solo per BLE+crypto+protobuf: ~2–4 giorni; ma non porterebbe comunque all'associazione senza il cloud.
+
+### Alternative senza associazione
+
+- **RTSP (porta 554)** e **telnet (porta 23)**: su alcuni modelli più vecchi/altri firmware sono aperti senza associazione (geo-chen, CVE-2025-11942, M300/Omni). Sulla T800E il web su :80 è bloccato (403 / -6677), quindi è incerto. Per questo la 0.1.3b aggiunge una **sonda diagnostica** che prova le porte 554 e 23 (solo connessione TCP, nessun dato) e le registra: se 554 risponde, i file/lo streaming potrebbero essere raggiungibili senza associarsi.
+- **File via HTTP non firmati** (`/sd/`, directory listing): disabilitati sulla T800E (403).
+
+### Prossimo passo consigliato
+
+1. Con la 0.1.3b, rifare la prova e guardare in Diagnostica le righe `CONNECT tcp://192.168.0.1:554` e `:23`. Se **554 = connesso**, vale la pena tentare RTSP (`rtsp://192.168.0.1:554/…`) per vedere il live; se **23 = connesso**, c'è una via telnet (invasiva, dipende dal modello).
+2. Se entrambe sono chiuse, l'unica strada per l'associazione resta il Bluetooth con il cloud 70mai: o si accetta una prima associazione con l'app ufficiale (che richiede un account) e poi si studia se riusare `wifiPublicKey`+`userId` per `SecretKeyConfirm.cgi` dalla nostra app, oppure si rinuncia all'obiettivo «senza app ufficiale» per la T800E.
+
+Materiali di analisi non inclusi nel repository.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Diagnostica: durante la ricerca prova anche le porte 554 (RTSP) e 23 (telnet) della dashcam (solo connessione, nessun dato), per capire se c'è una via ai file quando l'associazione via Wi-Fi è bloccata.
+- Nessun cambiamento all'associazione: su T800E resta bloccata finché non si risolve il passaggio Bluetooth (vedi note).
+
 ## 0.1.3
 
 - Associazione riscritta seguendo il protocollo documentato: una sola richiesta `BindByBanya` con la firma corretta (verificata sugli esempi pubblici), poi attesa della conferma con `UserconfirmByBanya` ogni secondo, con conto alla rovescia di 30 secondi. Niente più cinque varianti sparate in un decimo di secondo.
