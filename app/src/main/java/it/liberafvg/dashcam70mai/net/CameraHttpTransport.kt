@@ -4,6 +4,7 @@ import com.github.trunone.mai70protocol.http.HttpTransport
 import it.liberafvg.dashcam70mai.util.ConnectionErrors
 import it.liberafvg.dashcam70mai.util.ErrorKind
 import it.liberafvg.dashcam70mai.util.ProbeAttempt
+import it.liberafvg.dashcam70mai.util.ResultCodes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -112,6 +113,12 @@ class CameraHttpTransport(
             }
         }
 
+    /** One GET for the pairing flow: HTTP code (null = no answer) and raw body. */
+    suspend fun exchange(url: String, readTimeoutMs: Int = 15_000): Pair<Int?, String?> = withContext(Dispatchers.IO) {
+        val r = request(url, method = "GET", asStream = false, timeouts = Timeouts(8_000, readTimeoutMs), rawBody = true)
+        Pair(r.httpCode, r.body)
+    }
+
     /** Short unauthenticated GET; returns the HTTP code, or null without a response. */
     suspend fun probeHttp(url: String): Int? = withContext(Dispatchers.IO) {
         request(url, method = "GET", asStream = false, timeouts = probeTimeouts).httpCode
@@ -123,7 +130,8 @@ class CameraHttpTransport(
         asStream: Boolean,
         timeouts: Timeouts,
         extraHeaders: Map<String, String> = emptyMap(),
-        discardBody: Boolean = false
+        discardBody: Boolean = false,
+        rawBody: Boolean = false
     ): RequestResult {
         val client = cameraNetwork.okHttp()
         val network = cameraNetwork.network()
@@ -136,9 +144,9 @@ class CameraHttpTransport(
             val outcome = requestWithOkHttp(client, network, url, method, asStream, timeouts, extraHeaders, discardBody)
             // An HTTP answer (even 4xx/5xx) means the camera was reached:
             // repeating it on another path only doubles the wait.
-            if (outcome.httpCode != null || network == null) return outcome
+            if (outcome.httpCode != null || network == null) return outcome.withRaw(rawBody)
         }
-        return requestWithOpenConnection(network!!, url, method, asStream, timeouts, extraHeaders, discardBody)
+        return requestWithOpenConnection(network!!, url, method, asStream, timeouts, extraHeaders, discardBody).withRaw(rawBody)
     }
 
     private fun requestWithOkHttp(
@@ -163,7 +171,7 @@ class CameraHttpTransport(
             val builder = Request.Builder()
                 .url(url)
                 .method(method, null)
-                .header("User-Agent", "70mai")
+            APP_HEADERS.forEach { (k, v) -> builder.header(k, v) }
             extraHeaders.forEach { (k, v) -> builder.header(k, v) }
             val response = active.newCall(builder.build()).execute()
             val code = response.code
@@ -172,10 +180,11 @@ class CameraHttpTransport(
                 response.use {
                     val body = if (discardBody) null else try { it.body?.string() } catch (_: Exception) { null }
                     val kind = if (ok || code == 416) null else ErrorKind.HTTP
-                    record(host, url, method, via, network, "HTTP $code ${it.message}${suffix(body)}", kind, started)
+                        record(host, url, method, via, network, describeResponse(code, it.message, body, discardBody) { name -> it.header(name) }, kind, started)
                     RequestResult(
                         success = ok,
                         body = if (ok) body else null,
+                        rawBody = body,
                         httpCode = code,
                         contentLength = it.header("Content-Length")?.toLongOrNull() ?: 0L,
                         lastModified = it.header("Last-Modified"),
@@ -216,7 +225,7 @@ class CameraHttpTransport(
             conn.connectTimeout = timeouts.connectMs
             conn.readTimeout = timeouts.readMs
             conn.requestMethod = method
-            conn.setRequestProperty("User-Agent", "70mai")
+            APP_HEADERS.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             extraHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             conn.instanceFollowRedirects = false
             conn.connect()
@@ -228,14 +237,16 @@ class CameraHttpTransport(
                 val result = RequestResult(
                     success = ok,
                     body = if (ok) body else null,
+                    rawBody = body,
                     httpCode = code,
                     contentLength = conn.contentLengthLong.coerceAtLeast(0L),
                     lastModified = conn.getHeaderField("Last-Modified"),
                     contentRange = conn.getHeaderField("Content-Range")
                 )
                 val message = conn.responseMessage
+                val described = describeResponse(code, message, body, discardBody) { name -> conn.getHeaderField(name) }
                 conn.disconnect()
-                record(host, url, method, via, network, "HTTP $code $message${suffix(body)}", if (ok || code == 416) null else ErrorKind.HTTP, started)
+                record(host, url, method, via, network, described, if (ok || code == 416) null else ErrorKind.HTTP, started)
                 result
             } else {
                 record(host, url, method, via, network, "HTTP $code ${conn.responseMessage} (stream)", null, started)
@@ -247,9 +258,26 @@ class CameraHttpTransport(
         }
     }
 
-    private fun suffix(body: String?): String {
+    /**
+     * "HTTP 200 OK | corpo vuoto (Content-Length: 0, …)" or
+     * "HTTP 200 OK | corpo: {…} | ResultCode -6677: …". The body is always
+     * reported, also when empty, with the headers that help tell why.
+     */
+    private fun describeResponse(
+        code: Int,
+        message: String?,
+        body: String?,
+        discarded: Boolean,
+        header: (String) -> String?
+    ): String {
+        val head = "HTTP $code ${message.orEmpty()}".trimEnd()
+        val headers = RELEVANT_HEADERS.mapNotNull { name -> header(name)?.let { "$name: $it" } }
+        val headerText = if (headers.isEmpty()) "nessuna intestazione utile" else headers.joinToString(", ")
+        if (discarded) return "$head | corpo non letto ($headerText)"
+        if (body.isNullOrEmpty()) return "$head | corpo vuoto ($headerText)"
         val snippet = ConnectionErrors.snippet(body)
-        return if (snippet.isEmpty()) "" else " | $snippet"
+        val meaning = ResultCodes.describe(body)?.let { " | $it" }.orEmpty()
+        return "$head | corpo (${body.length} caratteri): $snippet$meaning ($headerText)"
     }
 
     private fun hostOf(url: String): String = try {
@@ -310,15 +338,34 @@ class CameraHttpTransport(
     private data class RequestResult(
         val success: Boolean = false,
         val body: String? = null,
+        val rawBody: String? = null,
         val stream: InputStream? = null,
         val httpCode: Int? = null,
         val contentLength: Long = 0L,
         val lastModified: String? = null,
         val contentRange: String? = null
-    )
+    ) {
+        fun withRaw(raw: Boolean): RequestResult = if (raw) copy(body = rawBody) else this
+    }
 
     companion object {
         const val MAX_ATTEMPTS = 150
+
+        /**
+         * Headers sent by the official 70mai Android app (Volley), as seen
+         * in a public packet capture of the pairing on an A500S:
+         * https://github.com/XuZhen86/70MaiM300Toolbox/issues/1
+         */
+        val APP_HEADERS: Map<String, String> = linkedMapOf(
+            "_os_" to "Android",
+            "_ver_" to "3.5.4",
+            "_product_" to "70mai",
+            "User-Agent" to "volley/0"
+        )
+
+        private val RELEVANT_HEADERS = listOf(
+            "Content-Length", "Content-Type", "Transfer-Encoding", "Server", "Connection"
+        )
         private const val KEEP_FIRST = 40
     }
 }

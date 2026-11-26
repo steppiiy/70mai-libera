@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- Associazione riscritta seguendo il protocollo documentato: una sola richiesta `BindByBanya` con la firma corretta (verificata sugli esempi pubblici), poi attesa della conferma con `UserconfirmByBanya` ogni secondo, con conto alla rovescia di 30 secondi. Niente più cinque varianti sparate in un decimo di secondo.
+- Il Token viene letto anche quando la camera lo mette dentro `Result` (formato reale documentato).
+- Richieste con le stesse intestazioni dell'app ufficiale (`_os_`, `_ver_`, `_product_`, `User-Agent: volley/0`) e identificativo utente fisso di 7 cifre.
+- Diagnostica: corpo di ogni risposta (anche «corpo vuoto») con Content-Length, Content-Type, Server e Connection; significato dei ResultCode in italiano (-6674, -6677); righe «APP» con le decisioni dell'app e il messaggio mostrato.
+- Messaggi di errore corretti: se la dashcam ha risposto, l'app non dice più «Non raggiungo la dashcam» né parla dei dati mobili. Lo stato dei dati mobili si aggiorna dal vivo.
+
 ## 0.1.2
 
 - Ricerca della dashcam corretta: prima un collegamento TCP sulla porta 80 (3 secondi per indirizzo), poi richieste HTTP brevi. Prima l'app poteva restare minuti in attesa di una risposta a `GET /` che la camera non dà.

@@ -20,6 +20,9 @@ import it.liberafvg.dashcam70mai.util.ConnectionErrors
 import it.liberafvg.dashcam70mai.util.DiagnosticReport
 import it.liberafvg.dashcam70mai.util.ErrorKind
 import it.liberafvg.dashcam70mai.util.ProbeAttempt
+import it.liberafvg.dashcam70mai.util.ResultCodes
+import it.liberafvg.dashcam70mai.net.CameraPairing
+import com.github.trunone.mai70protocol.models.Authority
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,7 +50,8 @@ data class UiState(
     val diagnosing: Boolean = false,
     val diagnosticText: String = "",
     val manualIp: String = "",
-    val mobileDataActive: Boolean = false
+    val mobileDataActive: Boolean = false,
+    val phase: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -77,6 +81,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Every HTTP/TCP attempt refreshes the diagnostics text immediately,
         // so a report copied while pairing is still running is accurate.
         viewModelScope.launch {
+            app.cameraNetwork.mobileDataFlow.collect { active ->
+                _state.update { it.copy(mobileDataActive = active) }
+                reportWifi = reportWifi.copy(mobileDataActive = active)
+            }
+        }
+        viewModelScope.launch {
             app.transport.attemptsFlow.collect { attempts ->
                 _state.update { it.copy(diagnosticText = buildReport(attempts)) }
             }
@@ -92,7 +102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reportWifi = wifi
         reportCandidates = candidates
         reportPhase = phase
-        _state.update { it.copy(diagnosticText = buildReport(app.transport.attempts)) }
+        _state.update { it.copy(phase = phase, diagnosticText = buildReport(app.transport.attempts)) }
     }
 
     fun setManualIp(value: String) {
@@ -176,15 +186,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 publishReport(phase = "dashcam trovata su $host: associazione (BindByBanya)…")
                 val clientIp = app.cameraNetwork.lastSnapshot.phoneIpv4 ?: "192.168.0.2"
                 val client = app.newClient(host)
-                val token = client.pair(
-                    onWaitingForButton = {
-                        publishReport(phase = "attendo il tasto power sulla dashcam (UserconfirmByBanya)…")
-                        startCountdown(PAIR_SECONDS)
-                    },
-                    maxAttempts = PAIR_SECONDS,
-                    delayMs = 1_000L,
-                    clientIp = clientIp
+                val pairing = CameraPairing(
+                    host = host,
+                    userId = app.tokenStore.pairingUserId(),
+                    exchange = { url, readMs -> app.transport.exchange(url, readMs) },
+                    note = { text -> noteApp(host, text) },
+                    onPhase = { phase -> publishReport(phase = phase) },
+                    onCountdown = { left -> _state.update { it.copy(secondsLeft = left) } },
+                    windowSeconds = PAIR_SECONDS
                 )
+                val outcome = pairing.run()
+                if (outcome is CameraPairing.Outcome.Failed) {
+                    failPairing(pairingMessage(outcome), app.cameraNetwork.lastSnapshot, candidates)
+                    return@launch
+                }
+                val token = (outcome as CameraPairing.Outcome.Success).token
+                app.tokenStore.saveToken(Authority(host = host, port = DashcamApp.CAMERA_PORT), token)
+                publishReport(phase = "associazione confermata: registro il telefono (client.cgi)…")
+                val registered = runCatching { client.register(clientIp) }.getOrDefault(false)
+                noteApp(host, if (registered) "client.cgi register: accettato" else "client.cgi register: non confermato (proseguo comunque)")
                 countdownJob?.cancel()
                 publishReport(wifi = app.cameraNetwork.lastSnapshot, phase = "associazione completata")
                 if (token.isBlank()) {
@@ -419,7 +439,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (code != null) first else null
     }
 
+    /** Records what the app decided (not a network call) in the attempt log. */
+    private fun noteApp(host: String, text: String) {
+        app.transport.note(
+            ProbeAttempt(
+                ip = host,
+                url = text,
+                bind = "decisione dell'app",
+                outcome = "",
+                kind = null,
+                method = "APP",
+                atMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    /** Messages that say what really happened: the camera WAS reached. */
+    private fun pairingMessage(outcome: CameraPairing.Outcome.Failed): String = when (outcome.reason) {
+        CameraPairing.Failure.NO_ANSWER ->
+            "La dashcam ha smesso di rispondere durante l'associazione. Controlla di essere ancora sul suo Wi-Fi e riprova."
+        CameraPairing.Failure.EMPTY_BIND ->
+            "La dashcam risponde, ma non ha accettato la richiesta di associazione (risposta vuota, nessuna richiesta sul display). Copia la diagnostica e incollala in chat."
+        CameraPairing.Failure.BIND_REJECTED ->
+            "La dashcam ha rifiutato l'associazione: ${ResultCodes.meaning(outcome.resultCode.orEmpty())} (codice ${outcome.resultCode}). Copia la diagnostica e incollala in chat."
+        CameraPairing.Failure.UNRECOGNIZED ->
+            "La dashcam ha risposto all'associazione in un formato che l'app non riconosce. Copia la diagnostica e incollala in chat."
+        CameraPairing.Failure.CONFIRM_TIMEOUT ->
+            "La dashcam ha chiesto la conferma, ma il tasto power non risulta premuto entro $PAIR_SECONDS secondi. Tocca Associa e premilo appena senti il segnale."
+    }
+
     private fun failPairing(message: String, wifi: WifiDiagnostic, candidates: List<String>) {
+        app.transport.note(
+            ProbeAttempt(
+                ip = app.currentHost,
+                url = "messaggio mostrato: $message",
+                bind = "decisione dell'app",
+                outcome = "",
+                kind = null,
+                method = "APP",
+                atMillis = System.currentTimeMillis()
+            )
+        )
         reportWifi = wifi
         reportCandidates = candidates
         reportPhase = "associazione non riuscita: $message"

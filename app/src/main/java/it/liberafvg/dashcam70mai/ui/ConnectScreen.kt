@@ -89,9 +89,14 @@ fun ConnectScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val seconds = state.secondsLeft
+                val confirming = state.phase?.startsWith("premi il tasto power") == true
                 if (seconds != null) {
                     Text(
-                        text = "Premi il tasto power della dashcam entro 30 secondi",
+                        text = if (confirming) {
+                            "Premi il tasto power sulla dashcam entro 30 secondi"
+                        } else {
+                            "La dashcam non ha ancora risposto alla richiesta. Se suona o chiede conferma, premi il tasto power."
+                        },
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         fontSize = 18.sp
@@ -103,11 +108,16 @@ fun ConnectScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    state.phase?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                    }
                 } else {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (state.diagnosing) "Cerco la dashcam sul Wi-Fi…" else "Avvio associazione…",
+                        text = state.phase?.replaceFirstChar { it.uppercase() }
+                            ?: if (state.diagnosing) "Cerco la dashcam sul Wi-Fi…" else "Avvio associazione…",
                         textAlign = TextAlign.Center
                     )
                 }

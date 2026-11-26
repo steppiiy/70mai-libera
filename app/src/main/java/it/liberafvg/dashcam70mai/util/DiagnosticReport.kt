@@ -91,6 +91,10 @@ object DiagnosticReport {
                 val kind = attempt.kind?.name ?: "OK"
                 val time = attempt.atMillis?.let { clock(it) + " " }.orEmpty()
                 val took = attempt.durationMs?.let { " ($it ms)" }.orEmpty()
+                if (attempt.method == "APP") {
+                    lines += "  - ${time}APP: ${attempt.url}"
+                    return@forEachIndexed
+                }
                 lines += "  - $time${attempt.method} ${attempt.url}"
                 lines += "    via ${attempt.bind}${attempt.network?.let { ", $it" }.orEmpty()}"
                 lines += "    → ${attempt.outcome}$took [$kind]"
@@ -122,9 +126,15 @@ object DiagnosticReport {
         if (raw.contains("timed out", ignoreCase = true) && attempts.any { it.kind == null || it.outcome.contains("HTTP", ignoreCase = true) && !it.outcome.contains("fallito", ignoreCase = true) }) {
             return "Tempo scaduto. Premi il tasto power entro 30 secondi e riprova."
         }
-        val reached = attempts.any { it.kind == null && (it.outcome.startsWith("HTTP") || it.outcome.contains("ok", ignoreCase = true)) }
-        if (reached && raw.isNotBlank() && (raw.contains("confirm", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) || raw.contains("rejected", ignoreCase = true))) {
-            return "La dashcam ha risposto, ma l'associazione non è andata a buon fine. Riprova e premi il tasto power entro 30 secondi."
+        // Any HTTP status (even 403 or an empty 200) means the camera was
+        // reached: from here on, never blame the network or mobile data.
+        val reached = attempts.any { it.outcome.startsWith("HTTP") }
+        if (reached) {
+            return if (raw.contains("confirm", ignoreCase = true) || raw.contains("timed out", ignoreCase = true)) {
+                "La dashcam risponde, ma la conferma con il tasto power non è arrivata. Riprova e premi il tasto power entro 30 secondi."
+            } else {
+                "La dashcam risponde, ma l'associazione non è riuscita. Copia la diagnostica e incollala in chat."
+            }
         }
         if (attempts.any { it.kind == ErrorKind.TIMEOUT } && !reached) {
             return if (wifi.mobileDataActive) {
@@ -143,7 +153,7 @@ object DiagnosticReport {
         if (attempts.any { it.kind == ErrorKind.CONNECTION_REFUSED } && !reached) {
             return "La dashcam ha rifiutato la connessione. Spegnila e riaccendi il suo Wi-Fi, poi riprova."
         }
-        if (raw.contains("BindByBanya", ignoreCase = true) || !reached) {
+        if (!reached) {
             return if (wifi.mobileDataActive) {
                 "Non raggiungo la dashcam sul suo Wi-Fi (i dati mobili sono accesi). L'app ora forza il traffico sulla rete della camera: resta collegato a 70mai_T800E_xxxx e riprova. Se succede di nuovo, tocca Copia nella diagnostica e incolla il testo in chat."
             } else {

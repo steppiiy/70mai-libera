@@ -72,3 +72,31 @@ Interventi:
 - `refreshDiagnostics` non svuota più i tentativi; viene annullata quando parte un'associazione.
 
 Verifica: test unitari dell'app (28) e della libreria (16) passano. Un tentativo di prova sull'emulatore con una finta dashcam non è andato a buon fine (l'emulatore non si avvia su questa macchina), quindi il comportamento va confermato sulla T800E.
+
+## 0.1.3 — associazione con la T800E
+
+Prova della 0.1.2 (modalità aereo + Wi-Fi): TCP ok in 55 ms, `GET /` → 403, `getfilecount.cgi` senza firma → `{"ResultCode":"-6677"}`, poi cinque `BindByBanya.cgi` in circa 100 ms, tutti `HTTP 200` con corpo vuoto. La dashcam non ha emesso suoni né chiesto conferma. Sul telefono compariva «Non raggiungo la dashcam… i dati mobili sono accesi», cioè un messaggio sbagliato.
+
+### Cosa dicono le fonti
+
+- alu.dog, «Reverse engineering the 70mai app» (A500S): `BindByBanya.cgi?&-usr=<id utente>&-signkey=md5(<id> + "73VpsAfdety8FDd0")` → `{"ResultCode":"0","Result":{"Token":"…","timestamp":"…"}}`; poi `UserconfirmByBanya.cgi?&-timestamp=<ts>&-signkey=md5(<ts> + sale)` interrogato finché risponde `-6674`, poi `0` dopo la pressione del tasto. Il Token firma le chiamate successive: `md5(query + Token)`.
+- XuZhen86/70MaiM300Toolbox, `generatetoken.py` (M300): stesso flusso e stesso sale (`MAGIC_STRING`). Sulla M300 `UserconfirmByBanya` resta in attesa fino alla pressione invece di rispondere subito.
+- Issue #1 dello stesso progetto (cattura dell'app ufficiale su A500S, 2024): intestazioni `_os_: Android`, `_ver_: 3.5.4`, `_product_: 70mai`, `User-Agent: volley/0`; server `thttpd/2.29`; `-6674` fino alla conferma.
+- dashcamtalk.com, discussione «70mai Pro RTSP stream & photo capture»: `-6677` = errore di autorizzazione (la firma non corrisponde). È quindi normale per la richiesta di prova senza Token.
+- Manuale T800 (70mai.my): l'app ufficiale associa la T800 **via Bluetooth** («nell'elenco Bluetooth tocca il nome della dash cam e conferma l'autorizzazione sulla dash cam») e solo dopo passa al Wi-Fi. Per la T800 non esiste una cattura pubblica del flusso HTTP.
+
+Verifica della firma: `md5("1935132" + sale)` = `b2426fa0…` e `md5("1609430587" + sale)` = `6a75e504…`, identici ai valori catturati da alu.dog (test `CameraPairingTest`). Nella 0.1.2 la variante 2 di 5 (`signkey=bc9ebd17…`) era già esattamente quella documentata, e ha ricevuto anch'essa un 200 vuoto. Il formato e la firma quindi non bastano a spiegare il silenzio della T800E.
+
+Difetti della libreria vendorizzata (`Mai70Auth.pair`), ora non più usata per l'associazione: cinque varianti di firma in raffica (quattro non documentate), il Token cercato al primo livello del JSON invece che dentro `Result`, e un corpo vuoto trattato come «nessuna risposta» senza attese.
+
+### Cosa cambia
+
+- Nuovo `CameraPairing` nell'app: una sola `BindByBanya` con la firma documentata e un id utente fisso di 7 cifre (salvato nelle preferenze, come l'id account dell'app ufficiale). Se il corpo è vuoto ripete **la stessa** richiesta ogni 3 secondi per 30 secondi, con conto alla rovescia e il testo «Se suona o chiede conferma, premi il tasto power». Con `ResultCode 0` + Token passa a `UserconfirmByBanya` ogni secondo per 30 secondi («Premi il tasto power sulla dashcam entro 30 secondi»), con un timeout di lettura che copre tutta la finestra (modelli che tengono aperta la richiesta). Con un ResultCode diverso da 0 si ferma e lo spiega.
+- Tutte le richieste portano le intestazioni dell'app ufficiale (`_os_`, `_ver_`, `_product_`, `User-Agent: volley/0`).
+- Dopo la conferma, il Token viene salvato e si registra il telefono con `client.cgi`.
+- Diagnostica: ogni risposta riporta il corpo (oppure «corpo vuoto») con Content-Length, Content-Type, Transfer-Encoding, Server e Connection, più il significato del ResultCode. Le righe `APP:` riportano le decisioni prese («corpo vuoto, ripeto tra 3 s», «interrompo perché…») e il messaggio mostrato all'utente.
+- Messaggi: con qualsiasi risposta HTTP dalla camera non compaiono più «Non raggiungo» né i dati mobili. Ogni esito dell'associazione ha un messaggio dedicato. I dati mobili sono letti da una callback sulla rete cellulare, quindi seguono la modalità aereo.
+
+### Se la T800E risponde ancora con un corpo vuoto
+
+L'ipotesi più probabile è che sulla T800 l'autorizzazione iniziale passi dal Bluetooth (come dice il manuale) e che `BindByBanya` via HTTP sia disattivato o richieda un passaggio precedente. Prossimi passi possibili: catturare il traffico dell'app ufficiale (mitmproxy come proxy HTTP del Wi-Fi, come su alu.dog), oppure verificare se la camera era già associata all'app ufficiale e serve scollegarla o ripristinare il Wi-Fi.

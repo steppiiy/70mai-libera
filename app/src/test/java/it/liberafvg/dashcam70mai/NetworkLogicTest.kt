@@ -237,4 +237,16 @@ class DiagnosticReportTest {
         val msg = DiagnosticReport.userMessage(wifiOn4g, attempts)
         assertTrue(msg.contains("accetta la connessione"))
     }
+
+    @Test
+    fun reachedCameraNeverBlamesMobileData() {
+        val attempts = listOf(
+            ProbeAttempt("192.168.0.1", "tcp://192.168.0.1:80", "TCP socketFactory", "connesso", null, method = "CONNECT"),
+            ProbeAttempt("192.168.0.1", "http://192.168.0.1/cgi-bin/BindByBanya.cgi", "okhttp+socketFactory", "HTTP 200 OK | corpo vuoto (Server: thttpd)", null)
+        )
+        val msg = DiagnosticReport.userMessage(wifiOn4g, attempts, "Empty or failed response from BindByBanya across candidate URLs.")
+        assertFalse(msg.contains("Non raggiungo"))
+        assertFalse(msg.contains("dati mobili"))
+        assertTrue(msg.contains("risponde"))
+    }
 }

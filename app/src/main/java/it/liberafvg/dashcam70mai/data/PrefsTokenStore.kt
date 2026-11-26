@@ -36,7 +36,7 @@ class PrefsTokenStore(context: Context) : TokenStore {
 
     fun hasAnyToken(): Boolean {
         return prefs.all.any { (k, v) ->
-            v is String && v.isNotBlank() && (k.startsWith("token:") || k.contains(':') && k != LAST_HOST && k != MANUAL_IP)
+            v is String && v.isNotBlank() && (k.startsWith("token:") || k.contains(':') && k != LAST_HOST && k != MANUAL_IP && k != PAIRING_USER)
         }
     }
 
@@ -55,12 +55,25 @@ class PrefsTokenStore(context: Context) : TokenStore {
         editor.apply()
     }
 
+    /**
+     * Stable 7-digit id sent as `-usr` to BindByBanya (the official app
+     * sends the 70mai account id, e.g. 1935132). Kept across "Scollega".
+     */
+    fun pairingUserId(): String {
+        prefs.getString(PAIRING_USER, null)?.takeIf { it.length == 7 }?.let { return it }
+        val id = (1_000_000 + java.security.SecureRandom().nextInt(9_000_000)).toString()
+        prefs.edit().putString(PAIRING_USER, id).apply()
+        return id
+    }
+
     fun clear() {
         val manual = prefs.getString(MANUAL_IP, null)
+        val user = prefs.getString(PAIRING_USER, null)
         prefs.edit().clear().apply()
-        if (!manual.isNullOrBlank()) {
-            prefs.edit().putString(MANUAL_IP, manual).apply()
-        }
+        val editor = prefs.edit()
+        if (!manual.isNullOrBlank()) editor.putString(MANUAL_IP, manual)
+        if (!user.isNullOrBlank()) editor.putString(PAIRING_USER, user)
+        editor.apply()
     }
 
     private fun key(host: String, port: Int) = "token:$host:$port"
@@ -69,5 +82,6 @@ class PrefsTokenStore(context: Context) : TokenStore {
         private const val PREFS = "70mai_session"
         private const val LAST_HOST = "last_host"
         private const val MANUAL_IP = "manual_ip"
+        private const val PAIRING_USER = "pairing_user"
     }
 }

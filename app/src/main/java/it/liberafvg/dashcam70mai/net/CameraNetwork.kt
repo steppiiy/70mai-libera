@@ -13,6 +13,9 @@ import android.os.Build
 import it.liberafvg.dashcam70mai.util.CameraIps
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.net.Inet4Address
@@ -68,6 +71,27 @@ class CameraNetwork(context: Context) {
     @Volatile
     private var started = false
 
+    private val cellular = ConcurrentHashMap<Network, Boolean>()
+    private val _mobileData = MutableStateFlow(false)
+
+    /**
+     * Live "mobile data with internet" state from a cellular network
+     * callback, so the UI does not keep a value read before airplane mode.
+     */
+    val mobileDataFlow: StateFlow<Boolean> = _mobileData.asStateFlow()
+
+    private val cellularCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            cellular[network] = true
+            _mobileData.value = cellular.isNotEmpty()
+        }
+
+        override fun onLost(network: Network) {
+            cellular.remove(network)
+            _mobileData.value = cellular.isNotEmpty()
+        }
+    }
+
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
@@ -104,6 +128,16 @@ class CameraNetwork(context: Context) {
         track("requestNetwork(wifi)") { cm.requestNetwork(wifi, it) }
         track("requestNetwork(wifi senza internet)") { cm.requestNetwork(wifiOffline, it) }
         track("registerNetworkCallback(wifi)") { cm.registerNetworkCallback(wifi, it) }
+        try {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                cellularCallback
+            )
+        } catch (_: Exception) {
+        }
     }
 
     @Synchronized
@@ -118,6 +152,11 @@ class CameraNetwork(context: Context) {
             }
         }
         callbacks.clear()
+        try {
+            cm.unregisterNetworkCallback(cellularCallback)
+        } catch (_: Exception) {
+        }
+        cellular.clear()
         unbind()
         requested.clear()
     }
@@ -227,6 +266,7 @@ class CameraNetwork(context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
+        _mobileData.value = mobile
         if (best == null) {
             return WifiDiagnostic(
                 wifiFound = false,
