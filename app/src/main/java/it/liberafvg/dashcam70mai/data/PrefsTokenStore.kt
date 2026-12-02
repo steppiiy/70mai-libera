@@ -66,6 +66,15 @@ class PrefsTokenStore(context: Context) : TokenStore {
         return id
     }
 
+    /**
+     * Pins the USER_ID imported from the official app. The SecretKeyConfirm
+     * path uses this id verbatim (the camera checks it against the account
+     * that paired): never the random fallback above.
+     */
+    fun setPairingUserId(userId: String) {
+        prefs.edit().putString(PAIRING_USER, userId).apply()
+    }
+
     fun clear() {
         val manual = prefs.getString(MANUAL_IP, null)
         val user = prefs.getString(PAIRING_USER, null)

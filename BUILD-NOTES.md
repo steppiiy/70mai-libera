@@ -166,3 +166,50 @@ Interpretazione attesa dei risultati:
 - **Nessuna risposta**: l'RTSP è aperto solo a livello TCP ma non serve flussi in questo stato.
 
 Non è stato implementato alcun player: la 0.1.5 raccoglie solo la diagnostica.
+
+## 0.1.6 — riconnessione T800E con SecretKeyConfirm e import dell'abbinamento
+
+Obiettivo: usare la T800E da un telefono Android (GrapheneOS) senza l'app ufficiale, riusando l'abbinamento già fatto (via BLE+cloud) una volta sola. Riconnessione confermata dai log reali del 2 dic 2026 (hotspot `70mai_T800E_xxxx`, gateway 192.168.0.1, telefono 192.168.0.20, RTSP `rtsp://192.168.0.1:554/livestream/12`, firmware 1.2.67ww, `WIFI_PUBLIC_KEY` base64 X.509 RSA 1024 bit da 216 caratteri, `BT_AES_KEY` 32 caratteri, `USER_ID` numerico a 7 cifre).
+
+### Protocollo (dai sorgenti jadx)
+
+Verificato su `com/banyac/dashcam/interactor/hisicardvapi/w0.java` (`G`/`H`/`x`), `constants/c.java` (`h0`, `d`, inner `b`/`C0517c`, `d`), `com/xiaomi/common/util/DeviceAesCrypt.java` e `ByteUtil.java`:
+
+- **AES key di sessione**: 16 byte casuali → 32 hex **maiuscoli** (`%02X`).
+- **Plaintext**: `user=<USER_ID>,source=wifi,aeskey=<HEX>,ts=<System.currentTimeMillis()>`.
+- **RSA**: `RSA/ECB/PKCS1Padding`, chiave `X509EncodedKeySpec(base64decode(WIFI_PUBLIC_KEY))`, blocchi da **117 byte**, concatenati, Base64 **NO_WRAP**.
+- **Richiesta**: `GET /cgi-bin/SecretKeyConfirm.cgi?&-secretbody=<urlencode(base64), + → %20>` — **senza firma, senza timestamp, senza -source**.
+- **Risposta**: `{"ResultCode":"0","Result":{"Token":"<base64>"}}`. Il `Token` sta annidato dentro `Result` (vedi `d5.onResponse` → `optString("Result")` → `w0.x`).
+- **connectKey**: `AES/CBC/PKCS5Padding` decrypt, chiave = hex(aeskey)→16 byte, IV = `00 01 … 0F`, dati = base64decode(Token). Il testo risultante è la connectKey, usata come `token` di firma.
+- **Firma dei comandi**: `md5("<cgi>?" + "&-k1=v1&-k2=v2" + "&-source=wifi" + "&-timestamp=<sec>" + connectKey)`, valori **non** url-encodati nella stringa firmata; ordine: parametri, poi `source`, poi `timestamp`, poi `signkey`. Mappatura ResultCode della camera: `-6677 → -3`, `-6800 → -9`.
+
+### Modifiche al codice
+
+- `net/MaiSecretKey.kt` (nuovo): crypto puro con solo `java.security`/`javax.crypto` e `java.util.Base64` (niente `android.util.Base64` così gira nei test JVM; niente Tink/Play Services). AES key hex, plaintext, RSA a blocchi, URL SecretKeyConfirm, parse Token/ResultCode, decrypt AES. Helper `encryptTokenForTest` solo per i test.
+- `net/CameraPairing.kt`: aggiunto `secretKeyConnect(publicKeyB64)` (e `secretKeyUrl`) che sostituisce BindByBanya per la T800E; nuovi esiti `SECRET_*`. La connectKey viene restituita come `Outcome.Success.token`.
+- `Mai70Protocol.buildCgiUrl` (`third_party`): nuovo `injectSourceWifi(...)` che inserisce `-source=wifi` subito prima di `-timestamp` nella stringa firmata **e** nell'URL (solo sulle chiamate firmate che hanno già il timestamp; `SecretKeyConfirm` è non firmata e non passa di qui). Parametro `addSourceWifi` (default `true`). I test senza timestamp (register) restano invariati.
+- `data/ImportedPairing.kt` (nuovo): modello + `ImportValidation` puro (USER_ID solo cifre, chiave RSA X.509 valida, parsing della riga `USER_ID|WIFI_PUBLIC_KEY|SSID|WIFI_PWD`).
+- `data/ImportedPairingStore.kt` (nuovo): salvataggio cifrato con chiave AES-256-GCM nel **AndroidKeyStore** di sistema, nelle prefs private (`base64(iv):base64(ciphertext)`), senza librerie esterne.
+- `data/PrefsTokenStore.kt`: aggiunto `setPairingUserId(...)`; il percorso SecretKeyConfirm usa l'USER_ID importato (niente id casuale a 7 cifre).
+- `ui/ImportScreen.kt` (nuovo) + voci in `ConnectScreen`/`MainActivity`/`MainViewModel`: schermata «Importa abbinamento» e pulsante «Collega (chiave importata)». Dopo la connessione: `client.register(<ip telefono>)` → `getFileCounts`/`listFiles` (come 0.1.5) e, in caso di errore, sonda RTSP di diagnostica. Messaggi in italiano con il ResultCode grezzo.
+
+### Dati necessari e comando sqlite3
+
+Dal `DashCam_db` (tabella `device` unita a `deviceInfo` su `DEVICE_ID`):
+
+```bash
+sqlite3 -noheader -separator '|' DashCam_db \
+  "select d.USER_ID, d.WIFI_PUBLIC_KEY, i.SSID, i.WIFI_PWD
+     from device d
+     join deviceInfo i on i.DEVICE_ID = d.DEVICE_ID;"
+```
+
+→ riga `USER_ID|WIFI_PUBLIC_KEY|SSID|PASSWORD` da incollare in «Importa abbinamento».
+
+### Non ancora provato su dashcam vera
+
+Le chiamate CGI dell'anteprima non erano nei logcat, quindi i formati esatti vengono dai sorgenti jadx. Da verificare sulla T800E:
+- che `SecretKeyConfirm` risponda con `ResultCode 0` e un `Token` da un telefono diverso (USER_ID in chiaro accettato se combacia con l'account);
+- quali cgi precedono l'RTSP (p.es. `getstreamlicensed.cgi`/`setwifistream.cgi`) e se l'anteprima richiede una di queste;
+- che la firma con `-source=wifi` + connectKey sia accettata da `getfilecount`/`getfilelist`;
+- stabilità dell'hotspot (se si spegne serve la fase BLE con `BT_AES_KEY`, non ancora implementata).

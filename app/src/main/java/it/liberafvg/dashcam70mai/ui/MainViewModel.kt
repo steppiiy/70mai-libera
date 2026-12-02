@@ -21,6 +21,7 @@ import it.liberafvg.dashcam70mai.util.DiagnosticReport
 import it.liberafvg.dashcam70mai.util.ErrorKind
 import it.liberafvg.dashcam70mai.util.ProbeAttempt
 import it.liberafvg.dashcam70mai.util.ResultCodes
+import it.liberafvg.dashcam70mai.data.ImportedPairing
 import it.liberafvg.dashcam70mai.net.CameraPairing
 import it.liberafvg.dashcam70mai.net.CameraRtsp
 import com.github.trunone.mai70protocol.models.Authority
@@ -33,11 +34,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class Screen { Connect, Files }
+enum class Screen { Connect, Import, Files }
 
 data class UiState(
     val screen: Screen = Screen.Connect,
     val hasToken: Boolean = false,
+    val hasImport: Boolean = false,
+    val importError: String? = null,
+    val importNotice: String? = null,
     val pairing: Boolean = false,
     val secondsLeft: Int? = null,
     val loadingFiles: Boolean = false,
@@ -62,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(
         UiState(
             hasToken = app.tokenStore.hasAnyToken(),
+            hasImport = app.importStore.has(),
             manualIp = app.tokenStore.manualIp().orEmpty()
         )
     )
@@ -148,6 +153,141 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             refreshFiles(showError = true)
+        }
+    }
+
+    // ---- Import "Importa abbinamento" ---------------------------------
+
+    fun goToImport() {
+        _state.update { it.copy(screen = Screen.Import, importError = null, importNotice = null) }
+    }
+
+    fun saveImport(pairing: ImportedPairing) {
+        viewModelScope.launch {
+            runCatching {
+                app.importStore.save(pairing)
+                app.tokenStore.setPairingUserId(pairing.userId)
+            }.onFailure { e ->
+                _state.update { it.copy(importError = "Salvataggio non riuscito: ${e.javaClass.simpleName}") }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    hasImport = true,
+                    importError = null,
+                    importNotice = "Abbinamento importato e salvato (cifrato sul telefono).",
+                    screen = Screen.Connect,
+                    notice = "Abbinamento importato. Collegati al Wi-Fi della dashcam e tocca «Collega»."
+                )
+            }
+        }
+    }
+
+    fun clearImport() {
+        app.importStore.clear()
+        _state.update { it.copy(hasImport = false, importNotice = "Abbinamento importato rimosso.") }
+    }
+
+    fun consumeImportMessages() {
+        _state.update { it.copy(importError = null, importNotice = null) }
+    }
+
+    /**
+     * T800E re-connect using the imported credentials: SecretKeyConfirm over
+     * the camera Wi-Fi, then register + file listing (no BindByBanya, no
+     * power-button press, no cloud).
+     */
+    fun connectImported() {
+        if (_state.value.pairing) return
+        val imported = app.importStore.load()
+        if (imported == null) {
+            _state.update { it.copy(error = "Nessun abbinamento importato. Tocca «Importa abbinamento».") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(pairing = true, secondsLeft = null, error = null, notice = null, diagnosing = true)
+            }
+            diagnosticsJob?.cancel()
+            app.transport.clearAttempts()
+            publishReport(candidates = emptyList(), phase = "cerco il Wi-Fi della dashcam…")
+            try {
+                val wifi = app.cameraNetwork.refresh(waitMs = 5_000L)
+                val candidates = CameraIps.candidates(
+                    manual = _state.value.manualIp,
+                    gateway = wifi.gateway,
+                    phoneIpv4 = wifi.phoneIpv4
+                )
+                _state.update { it.copy(mobileDataActive = wifi.mobileDataActive) }
+                publishReport(wifi, candidates, "provo gli indirizzi (TCP porta 80, poi HTTP)…")
+                if (wifi.networkPermissionLikelyBlocked) {
+                    failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
+                    return@launch
+                }
+                val host = findReachableHost(candidates)
+                _state.update { it.copy(diagnosing = false) }
+                if (host == null) {
+                    failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
+                    return@launch
+                }
+                publishReport(phase = "dashcam trovata su $host: SecretKeyConfirm…")
+                val clientIp = app.cameraNetwork.lastSnapshot.phoneIpv4 ?: "192.168.0.20"
+                val client = app.newClient(host)
+                val pairing = CameraPairing(
+                    host = host,
+                    userId = imported.userId,
+                    exchange = { url, readMs -> app.transport.exchange(url, readMs) },
+                    note = { text -> noteApp(host, text) },
+                    onPhase = { phase -> publishReport(phase = phase) },
+                    onCountdown = { left -> _state.update { it.copy(secondsLeft = left) } },
+                    windowSeconds = PAIR_SECONDS
+                )
+                val outcome = pairing.secretKeyConnect(imported.wifiPublicKey)
+                if (outcome is CameraPairing.Outcome.Failed) {
+                    runRtspProbe(host)
+                    failPairing(secretMessage(outcome), app.cameraNetwork.lastSnapshot, candidates)
+                    return@launch
+                }
+                val connectKey = (outcome as CameraPairing.Outcome.Success).token
+                app.tokenStore.saveToken(Authority(host = host, port = DashcamApp.CAMERA_PORT), connectKey)
+                publishReport(phase = "chiave di sessione ottenuta: registro il telefono (client.cgi)…")
+                val registered = runCatching { client.register(clientIp) }.getOrDefault(false)
+                noteApp(host, if (registered) "client.cgi register: accettato" else "client.cgi register: non confermato (proseguo comunque)")
+                countdownJob?.cancel()
+                publishReport(wifi = app.cameraNetwork.lastSnapshot, phase = "connessione completata")
+                _state.update {
+                    it.copy(
+                        pairing = false,
+                        secondsLeft = null,
+                        hasToken = true,
+                        screen = Screen.Files,
+                        loadingFiles = true,
+                        error = null
+                    )
+                }
+                refreshFiles(showError = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                countdownJob?.cancel()
+                val wifi = app.cameraNetwork.lastSnapshot
+                app.transport.note(
+                    ProbeAttempt(
+                        ip = app.currentHost,
+                        url = "connectImported()",
+                        bind = "eccezione nell'app",
+                        outcome = ConnectionErrors.formatException(e),
+                        kind = ConnectionErrors.classify(e),
+                        method = "\u2014",
+                        atMillis = System.currentTimeMillis()
+                    )
+                )
+                failPairing(
+                    DiagnosticReport.userMessage(wifi, app.transport.attempts, e.message),
+                    wifi,
+                    CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                )
+            }
         }
     }
 
@@ -397,6 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             countdownJob?.cancel()
             _state.value = UiState(
                 hasToken = false,
+                hasImport = app.importStore.has(),
                 screen = Screen.Connect,
                 manualIp = app.tokenStore.manualIp().orEmpty()
             )
@@ -506,6 +647,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Italian messages for the SecretKeyConfirm path, with the raw camera ResultCode. */
+    private fun secretMessage(outcome: CameraPairing.Outcome.Failed): String {
+        val rc = outcome.resultCode
+        return when (outcome.reason) {
+            CameraPairing.Failure.SECRET_RSA ->
+                "La WIFI_PUBLIC_KEY importata non è una chiave RSA valida: ricontrolla di averla copiata per intero dalla colonna WIFI_PUBLIC_KEY."
+            CameraPairing.Failure.SECRET_NO_ANSWER ->
+                "La dashcam non ha risposto alla richiesta SecretKeyConfirm. Controlla di essere ancora sul suo Wi-Fi e riprova."
+            CameraPairing.Failure.SECRET_REJECTED ->
+                "La dashcam ha rifiutato la chiave di sessione (ResultCode ${rc ?: "sconosciuto"}). Di solito significa che l'USER_ID non combacia con l'account che ha fatto l'abbinamento, oppure che la WIFI_PUBLIC_KEY non è più valida. Copia la diagnostica e incollala in chat."
+            CameraPairing.Failure.SECRET_NO_TOKEN ->
+                "La dashcam ha risposto ma senza Token (ResultCode ${rc ?: "sconosciuto"}). Copia la diagnostica e incollala in chat."
+            CameraPairing.Failure.SECRET_DECRYPT ->
+                "La dashcam ha dato un Token, ma non sono riuscito a decifrarlo nella chiave di sessione (ResultCode ${rc ?: "0"}). Copia la diagnostica e incollala in chat."
+            else -> pairingMessage(outcome)
+        }
+    }
+
     /** Messages that say what really happened: the camera WAS reached. */
     private fun pairingMessage(outcome: CameraPairing.Outcome.Failed): String = when (outcome.reason) {
         CameraPairing.Failure.NO_ANSWER ->
@@ -518,6 +677,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "La dashcam ha risposto all'associazione in un formato che l'app non riconosce. Copia la diagnostica e incollala in chat."
         CameraPairing.Failure.CONFIRM_TIMEOUT ->
             "La dashcam ha chiesto la conferma, ma il tasto power non risulta premuto entro $PAIR_SECONDS secondi. Tocca Associa e premilo appena senti il segnale."
+        CameraPairing.Failure.SECRET_RSA,
+        CameraPairing.Failure.SECRET_NO_ANSWER,
+        CameraPairing.Failure.SECRET_REJECTED,
+        CameraPairing.Failure.SECRET_NO_TOKEN,
+        CameraPairing.Failure.SECRET_DECRYPT ->
+            secretMessage(outcome)
     }
 
     private fun failPairing(message: String, wifi: WifiDiagnostic, candidates: List<String>) {

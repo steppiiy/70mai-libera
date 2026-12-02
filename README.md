@@ -11,12 +11,49 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 
 ## Installazione (sideload)
 
-1. Copia l'APK sul telefono (`70mai-libera-0.1.5.apk`).
+1. Copia l'APK sul telefono (`70mai-libera-0.1.6.apk`).
 2. Aprilo con Gestione file o dal browser da cui l'hai scaricato.
 3. Se Android lo chiede, consenti l'installazione da fonti sconosciute per quell'app (file manager o browser).
 4. Installa e apri **70mai Libera**.
 
 In seguito, se il progetto verrà pubblicato su un repository, si potrà anche aggiornare con Obtainium.
+
+## Riconnessione senza l'app ufficiale (Importa abbinamento)
+
+La T800E richiede un primo abbinamento via Bluetooth + cloud (fatto una volta con l'app ufficiale). Dopo, ogni connessione è solo locale sul Wi-Fi della dashcam. 70mai Libera può riusare quell'abbinamento se gli fornisci quattro dati presi dal database dell'app ufficiale (`DashCam_db`):
+
+- **USER_ID** — l'id numerico dell'account che ha fatto l'abbinamento
+- **WIFI_PUBLIC_KEY** — la chiave RSA pubblica della dashcam (base64, ~216 caratteri)
+- **SSID** e **password** dell'hotspot (`70mai_T800E_xxxx`)
+- opzionali: **BT_AES_KEY** e **BT_MAC** (serviranno solo in futuro per accendere l'hotspot via Bluetooth)
+
+### Come ricavare la riga da incollare (sul PC)
+
+Dal file `DashCam_db` estratto dall'app ufficiale (tabella `device` unita a `deviceInfo` su `DEVICE_ID`), con `sqlite3`:
+
+```bash
+sqlite3 -noheader -separator '|' DashCam_db   "select d.USER_ID, d.WIFI_PUBLIC_KEY, i.SSID, i.WIFI_PWD
+     from device d
+     join deviceInfo i on i.DEVICE_ID = d.DEVICE_ID;"
+```
+
+Produce una riga sola nel formato `USER_ID|WIFI_PUBLIC_KEY|SSID|PASSWORD`, da incollare nell'app in **Importa abbinamento → Incolla la riga completa**. Se vuoi anche le chiavi Bluetooth:
+
+```bash
+sqlite3 -noheader -separator '|' DashCam_db   "select d.USER_ID, d.WIFI_PUBLIC_KEY, i.SSID, i.WIFI_PWD, d.BT_AES_KEY, d.BT_MAC
+     from device d
+     join deviceInfo i on i.DEVICE_ID = d.DEVICE_ID;"
+```
+
+Nota: `deviceInfo.SSID`/`WIFI_PWD` possono essere vuoti se l'app ufficiale non li ha ancora salvati; in quel caso usa l'SSID stampato sulla dashcam e la password predefinita, e compila i campi a mano.
+
+### Collegarsi con l'abbinamento importato
+
+1. In **Importa abbinamento** incolla la riga (o riempi i campi) e tocca **Salva**. I dati restano cifrati sul telefono.
+2. Collegati nelle impostazioni Android al Wi-Fi `70mai_T800E_xxxx` e lascia la connessione attiva anche senza internet.
+3. Torna nell'app e tocca **Collega (chiave importata)**. L'app esegue `SecretKeyConfirm` con la dashcam, ricava la chiave di sessione e apre la lista dei file. Non serve premere il tasto power né rifare l'abbinamento.
+
+Se compare un errore con un ResultCode, copialo dalla Diagnostica: di solito indica che l'USER_ID non combacia con l'account che ha fatto l'abbinamento, o che la WIFI_PUBLIC_KEY non è più valida (p.es. dopo un nuovo abbinamento con un altro account).
 
 ## Uso
 

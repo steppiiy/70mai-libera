@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6
+
+- Nuova schermata «Importa abbinamento»: si incollano i dati dell'abbinamento già fatto con l'app ufficiale (USER_ID, WIFI_PUBLIC_KEY, SSID, password dell'hotspot e, opzionali, BT_AES_KEY e BT_MAC). Si può anche incollare una sola riga `USER_ID|WIFI_PUBLIC_KEY|SSID|PASSWORD` prodotta da una query su `DashCam_db`. I dati vengono validati (USER_ID solo cifre, chiave RSA X.509 leggibile) e salvati cifrati con una chiave AES-GCM del Keystore Android, nelle preferenze private dell'app. Nessuna libreria Google/Tink.
+- Riconnessione della T800E via Wi-Fi senza BindByBanya né cloud: nuovo pulsante «Collega (chiave importata)». L'app esegue `SecretKeyConfirm.cgi` come l'app ufficiale (chiave AES casuale a ogni connessione, cifrata con la WIFI_PUBLIC_KEY RSA a blocchi, `user=<USER_ID>,source=wifi,aeskey=…,ts=…`), ricava la chiave di sessione (connectKey) dal Token (AES/CBC, IV 00..0F) e la usa per firmare i comandi successivi.
+- Firma dei comandi allineata all'app ufficiale: `-source=wifi` viene inserito prima di `-timestamp` nella stringa firmata e nell'URL (`md5(cgi?…&-source=wifi&-timestamp=…<connectKey>)`).
+- L'USER_ID usato è quello importato (niente più identificativo casuale di 7 cifre per questo percorso).
+- Messaggi di errore chiari in italiano con il ResultCode grezzo della dashcam (es. USER_ID non combaciante, chiave non più valida), per la diagnostica.
+- Test JVM aggiunti: cifratura RSA a blocchi (round-trip con coppia di chiavi generata nel test), decifratura AES del Token, generazione della stringa di firma, validazione e parsing dell'import. Nessun segreto reale nei test o nel repository.
+
 ## 0.1.5
 
 - Diagnostica: nuovo pulsante «Prova video (RTSP)» e prova automatica dopo un'associazione fallita. L'app parla RTSP in chiaro (senza librerie) con la dashcam su porta 554: manda OPTIONS e poi DESCRIBE su più percorsi noti (tra cui /livestream/12 e /livestream/13 usati dall'app ufficiale) e registra riga di stato, intestazioni (Server, Public, WWW-Authenticate, Content-Base) e un estratto dell'SDP.

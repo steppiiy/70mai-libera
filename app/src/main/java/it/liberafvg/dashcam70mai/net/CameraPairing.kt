@@ -38,7 +38,11 @@ class CameraPairing(
     private val windowSeconds: Int = 30
 ) {
 
-    enum class Failure { NO_ANSWER, EMPTY_BIND, BIND_REJECTED, UNRECOGNIZED, CONFIRM_TIMEOUT }
+    enum class Failure {
+        NO_ANSWER, EMPTY_BIND, BIND_REJECTED, UNRECOGNIZED, CONFIRM_TIMEOUT,
+        // SecretKeyConfirm (T800E re-connect) failures:
+        SECRET_RSA, SECRET_NO_ANSWER, SECRET_REJECTED, SECRET_NO_TOKEN, SECRET_DECRYPT
+    }
 
     sealed class Outcome {
         data class Success(val token: String) : Outcome()
@@ -119,6 +123,65 @@ class CameraPairing(
         onCountdown(null)
         note("UserconfirmByBanya: nessuna conferma entro $windowSeconds s (ultimo ResultCode ${lastCode ?: "—"})")
         return Outcome.Failed(Failure.CONFIRM_TIMEOUT, lastCode, lastBody)
+    }
+
+    // ------------------------------------------------------------------
+    // T800E re-connect: SecretKeyConfirm (local, no cloud, no BindByBanya).
+    //
+    // Replaces the BindByBanya/UserconfirmByBanya handshake for the T800E,
+    // which ignores it (first pairing is done once via BLE+cloud in the
+    // official app). Every Wi-Fi session generates a fresh AES key, asks the
+    // camera to confirm it with the device RSA public key (WIFI_PUBLIC_KEY),
+    // and derives the session connectKey from the encrypted Token.
+    // See net/MaiSecretKey.kt and ANALYSIS.md.
+    // ------------------------------------------------------------------
+
+    /** The (unsigned) SecretKeyConfirm URL for a given AES key / timestamp. */
+    fun secretKeyUrl(publicKeyB64: String, aesKeyHex: String, tsMillis: Long): String {
+        val plaintext = MaiSecretKey.buildPlaintext(userId, aesKeyHex, tsMillis)
+        val secretBody = MaiSecretKey.rsaEncryptBase64(plaintext, publicKeyB64)
+        return MaiSecretKey.buildSecretKeyConfirmUrl(host, port, secretBody)
+    }
+
+    /**
+     * Runs one SecretKeyConfirm exchange and returns the derived connectKey
+     * (as [Outcome.Success.token]) or a typed failure.
+     */
+    suspend fun secretKeyConnect(publicKeyB64: String): Outcome {
+        onPhase("connessione: SecretKeyConfirm (chiave di sessione)…")
+        val aesKeyHex = MaiSecretKey.randomAesKeyHex()
+        val url = try {
+            secretKeyUrl(publicKeyB64, aesKeyHex, now())
+        } catch (e: Exception) {
+            note("SecretKeyConfirm: la WIFI_PUBLIC_KEY non è utilizzabile (${e.javaClass.simpleName}).")
+            return Outcome.Failed(Failure.SECRET_RSA)
+        }
+        val (code, body) = exchange(url, 15_000)
+        if (code == null) {
+            note("SecretKeyConfirm: nessuna risposta HTTP dalla dashcam.")
+            return Outcome.Failed(Failure.SECRET_NO_ANSWER)
+        }
+        val rc = MaiSecretKey.extractResultCode(body)
+        if (rc != null && rc != "0") {
+            note("SecretKeyConfirm rifiutato dalla dashcam con ResultCode $rc.")
+            return Outcome.Failed(Failure.SECRET_REJECTED, rc, body)
+        }
+        val token = MaiSecretKey.extractToken(body)
+        if (token == null) {
+            note("SecretKeyConfirm: HTTP $code ma nessun Token nella risposta (ResultCode ${rc ?: "—"}).")
+            return Outcome.Failed(Failure.SECRET_NO_TOKEN, rc, body)
+        }
+        val connectKey = try {
+            MaiSecretKey.decryptToken(aesKeyHex, token)
+        } catch (e: Exception) {
+            note("SecretKeyConfirm: Token ricevuto ma la decifratura AES è fallita (${e.javaClass.simpleName}).")
+            return Outcome.Failed(Failure.SECRET_DECRYPT, rc, body)
+        }
+        if (connectKey.isBlank()) {
+            return Outcome.Failed(Failure.SECRET_DECRYPT, rc, body)
+        }
+        note("SecretKeyConfirm riuscito: chiave di sessione ricavata (${connectKey.length} caratteri).")
+        return Outcome.Success(connectKey)
     }
 
     companion object {

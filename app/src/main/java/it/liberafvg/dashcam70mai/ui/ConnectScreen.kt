@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 fun ConnectScreen(
     state: UiState,
     onPair: () -> Unit,
+    onConnectImported: () -> Unit,
+    onImport: () -> Unit,
     onOpenSession: () -> Unit,
     onManualIpChange: (String) -> Unit,
     onRefreshDiagnostics: () -> Unit,
@@ -125,13 +127,42 @@ fun ConnectScreen(
             }
         } else {
             Spacer(Modifier.height(28.dp))
-            Button(
-                onClick = onPair,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                Text(if (state.hasToken) "Associa di nuovo" else "Associa", fontSize = 18.sp)
+            if (state.hasImport) {
+                Button(
+                    onClick = onConnectImported,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text("Collega (chiave importata)", fontSize = 18.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onImport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text("Modifica abbinamento importato")
+                }
+            } else {
+                Button(
+                    onClick = onImport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text("Importa abbinamento", fontSize = 18.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onPair,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text(if (state.hasToken) "Associa di nuovo (BindByBanya)" else "Associa (BindByBanya)")
+                }
             }
             if (state.hasToken) {
                 Spacer(Modifier.height(12.dp))

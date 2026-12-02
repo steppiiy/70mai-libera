@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.github.trunone.mai70protocol.Mai70Client
+import it.liberafvg.dashcam70mai.data.ImportedPairingStore
 import it.liberafvg.dashcam70mai.data.PrefsTokenStore
 import it.liberafvg.dashcam70mai.download.DownloadService
 import it.liberafvg.dashcam70mai.net.CameraHttpTransport
@@ -13,6 +14,9 @@ import it.liberafvg.dashcam70mai.util.CameraIps
 class DashcamApp : Application() {
 
     lateinit var tokenStore: PrefsTokenStore
+        private set
+
+    lateinit var importStore: ImportedPairingStore
         private set
 
     lateinit var cameraNetwork: CameraNetwork
@@ -32,6 +36,7 @@ class DashcamApp : Application() {
     override fun onCreate() {
         super.onCreate()
         tokenStore = PrefsTokenStore(this)
+        importStore = ImportedPairingStore(this)
         currentHost = tokenStore.lastHost() ?: CameraIps.DEFAULT
         cameraNetwork = CameraNetwork(this)
         cameraNetwork.start()

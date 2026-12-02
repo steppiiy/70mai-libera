@@ -82,11 +82,20 @@ class MainActivity : ComponentActivity() {
                         Screen.Connect -> ConnectScreen(
                             state = state,
                             onPair = { pairWithLocalNetworkCheck() },
+                            onConnectImported = { viewModel.connectImported() },
+                            onImport = { viewModel.goToImport() },
                             onOpenSession = { viewModel.openExistingSession() },
                             onManualIpChange = viewModel::setManualIp,
                             onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
                             onTestRtsp = { viewModel.testRtsp() },
                             onCopied = { viewModel.markCopied() }
+                        )
+                        Screen.Import -> ImportScreen(
+                            state = state,
+                            onSave = { viewModel.saveImport(it) },
+                            onClear = { viewModel.clearImport() },
+                            onBack = { viewModel.backToConnect() },
+                            onConsumeMessages = { viewModel.consumeImportMessages() }
                         )
                         Screen.Files -> FileListScreen(
                             state = state,

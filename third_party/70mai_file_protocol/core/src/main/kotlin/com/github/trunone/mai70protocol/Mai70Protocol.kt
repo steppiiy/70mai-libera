@@ -54,18 +54,46 @@ object Mai70Protocol {
     }
 
     /**
+     * Inserts `-source=wifi` into the query string, just before `-timestamp=`,
+     * matching the official 70mai app order (params, then source, then
+     * timestamp, then signkey). See `constants/c.java` inner class `C0517c`
+     * in the decompiled app: for the Wi-Fi path it always appends
+     * `new d("source","wifi")` right before the timestamp, and both the
+     * signed string and the URL carry it (values are not URL-encoded there).
+     *
+     * Only applied to signed calls (those that already carry `-timestamp=`);
+     * `SecretKeyConfirm.cgi` is unsigned and does not use this builder.
+     */
+    fun injectSourceWifi(queryParams: String): String {
+        if (queryParams.contains("-source=")) return queryParams
+        val tsMarker = "-timestamp="
+        val i = queryParams.indexOf(tsMarker)
+        if (i < 0) return queryParams
+        val source = "-source=wifi"
+        val before = queryParams.substring(0, i)
+        val tsPart = queryParams.substring(i)
+        val sep = if (before.isEmpty() || before.endsWith("&")) "" else "&"
+        return "$before$sep$source&$tsPart"
+    }
+
+    /**
      * Constructs base CGI request URL for camera endpoint.
+     *
+     * @param addSourceWifi when `true` (default), `-source=wifi` is inserted
+     *   before the timestamp on signed calls, as the official app does.
      */
     fun buildCgiUrl(
         authority: Authority,
         cgiPath: String,
         queryParams: String,
-        token: String = authority.token
+        token: String = authority.token,
+        addSourceWifi: Boolean = true
     ): String {
         val queryPath = if (cgiPath.endsWith("?")) cgiPath else "$cgiPath?"
-        val sign = generateSignKey(queryPath + queryParams, token)
-        val connector = if (queryParams.endsWith("&") || queryParams.isEmpty()) "" else "&"
-        return "http://${authority.host}:${authority.port}/cgi-bin/$queryPath$queryParams${connector}-signkey=$sign"
+        val params = if (addSourceWifi) injectSourceWifi(queryParams) else queryParams
+        val sign = generateSignKey(queryPath + params, token)
+        val connector = if (params.endsWith("&") || params.isEmpty()) "" else "&"
+        return "http://${authority.host}:${authority.port}/cgi-bin/$queryPath$params${connector}-signkey=$sign"
     }
 
     /**
