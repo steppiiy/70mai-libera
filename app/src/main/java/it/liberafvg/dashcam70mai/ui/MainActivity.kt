@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                             onManualIpChange = viewModel::setManualIp,
                             onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
                             onTestRtsp = { viewModel.testRtsp() },
+                            onSwitchCamera = { viewModel.switchCameraAndProbe(it) },
                             onCopied = { viewModel.markCopied() }
                         )
                         Screen.Import -> ImportScreen(

@@ -47,6 +47,10 @@ sqlite3 -noheader -separator '|' DashCam_db   "select d.USER_ID, d.WIFI_PUBLIC_K
 
 Nota: `deviceInfo.SSID`/`WIFI_PWD` possono essere vuoti se l'app ufficiale non li ha ancora salvati; in quel caso usa l'SSID stampato sulla dashcam e la password predefinita, e compila i campi a mano.
 
+### Fotocamere in diretta (sperimentale)
+
+La T800E ha 3 ottiche (frontale, interna, posteriore). In **Diagnostica → Fotocamera in diretta** ci sono tre pulsanti (Frontale / Interna / Posteriore): il cambio invia alla camera `setwifistream.cgi?&-sensor=<0|1|2>` (serve un collegamento già fatto) e prova la diretta su `rtsp://192.168.0.1:554/livestream/12`, l'unico URL RTSP della T800E. L'abbinamento 1=posteriore / 2=interna è **da verificare** sulla camera; 0=frontale è certo. L'app non include ancora un player: per ora è solo una sonda diagnostica.
+
 ### Collegarsi con l'abbinamento importato
 
 1. In **Importa abbinamento** incolla la riga (o riempi i campi) e tocca **Salva**. I dati restano cifrati sul telefono.

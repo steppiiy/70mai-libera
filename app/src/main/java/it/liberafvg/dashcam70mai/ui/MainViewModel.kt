@@ -24,6 +24,7 @@ import it.liberafvg.dashcam70mai.util.ResultCodes
 import it.liberafvg.dashcam70mai.data.ImportedPairing
 import it.liberafvg.dashcam70mai.net.CameraPairing
 import it.liberafvg.dashcam70mai.net.CameraRtsp
+import it.liberafvg.dashcam70mai.net.Mai70LiveStream
 import com.github.trunone.mai70protocol.models.Authority
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import kotlinx.coroutines.Job
@@ -57,7 +58,8 @@ data class UiState(
     val manualIp: String = "",
     val mobileDataActive: Boolean = false,
     val phase: String? = null,
-    val rtspTesting: Boolean = false
+    val rtspTesting: Boolean = false,
+    val liveCamera: Mai70LiveStream.CameraChannel = Mai70LiveStream.CameraChannel.FRONT
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -589,6 +591,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         publishReport(phase = "nessuna risposta TCP: HTTP di controllo su $first…")
         val code = app.transport.probeHttp("http://$first/")
         return if (code != null) first else null
+    }
+
+    /**
+     * Seleziona una delle tre fotocamere della T800E e prova la diretta.
+     *
+     * Invia `setwifistream.cgi?&-sensor=<n>` (firmata con la connectKey di
+     * sessione, serve quindi un collegamento già fatto) e poi lancia la sonda
+     * RTSP su `/livestream/12` (l'unico URL della T800E; vedi Mai70LiveStream).
+     * Se non c'è una sessione, salta il cambio e prova solo il frontale.
+     */
+    fun switchCameraAndProbe(channel: Mai70LiveStream.CameraChannel) {
+        if (_state.value.pairing || _state.value.rtspTesting) return
+        viewModelScope.launch {
+            _state.update { it.copy(rtspTesting = true, liveCamera = channel) }
+            try {
+                val wifi = app.cameraNetwork.refresh(waitMs = 3_000L)
+                val candidates = CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                reportWifi = wifi
+                reportCandidates = candidates
+                val host = candidates.firstOrNull { app.transport.tcpProbe(it, port = 80, timeoutMs = 2_000) }
+                    ?: candidates.firstOrNull { app.transport.tcpProbe(it, port = 554, timeoutMs = 2_000) }
+                if (host == null) {
+                    publishReport(phase = "nessuna dashcam raggiungibile per il cambio camera")
+                    return@launch
+                }
+                val token = app.tokenStore.getToken(Authority(host = host, port = DashcamApp.CAMERA_PORT))
+                if (token.isNullOrBlank()) {
+                    noteApp(host, "Cambio camera «${channel.label}»: nessuna chiave di sessione (collegati prima con l'abbinamento importato). Provo solo il frontale.")
+                } else {
+                    val authority = Authority(host = host, port = DashcamApp.CAMERA_PORT, token = token)
+                    val ts = System.currentTimeMillis() / 1000L
+                    val url = Mai70LiveStream.switchCgiUrl(authority, channel, ts)
+                    publishReport(phase = "cambio camera: setwifistream -sensor=${channel.sensor} (${channel.label})…")
+                    val (code, body) = app.transport.exchange(url, 10_000)
+                    val rc = ResultCodes.extract(body)
+                    noteApp(
+                        host,
+                        if (code != null && rc == "0") "setwifistream -sensor=${channel.sensor} (${channel.label}): accettato (ResultCode 0). DA VERIFICARE che il feed /livestream/12 sia cambiato."
+                        else "setwifistream -sensor=${channel.sensor} (${channel.label}): ResultCode ${rc ?: "—"} (HTTP ${code ?: "nessuna risposta"})."
+                    )
+                }
+                runRtspProbe(host)
+            } finally {
+                _state.update { it.copy(rtspTesting = false) }
+            }
+        }
     }
 
     /**

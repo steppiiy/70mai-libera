@@ -45,6 +45,7 @@ fun ConnectScreen(
     onManualIpChange: (String) -> Unit,
     onRefreshDiagnostics: () -> Unit,
     onTestRtsp: () -> Unit,
+    onSwitchCamera: (it.liberafvg.dashcam70mai.net.Mai70LiveStream.CameraChannel) -> Unit,
     onCopied: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -224,6 +225,25 @@ fun ConnectScreen(
                     }
                     OutlinedButton(onClick = onTestRtsp, enabled = !state.rtspTesting && !state.pairing) {
                         Text(if (state.rtspTesting) "Provo video…" else "Prova video (RTSP)")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Fotocamera in diretta (T800E: 3 ottiche). Il cambio usa setwifistream; serve prima un collegamento. Mappatura DA VERIFICARE sulla camera.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    it.liberafvg.dashcam70mai.net.Mai70LiveStream.CameraChannel.values().forEach { cam ->
+                        if (cam == state.liveCamera) {
+                            Button(onClick = { onSwitchCamera(cam) }, enabled = !state.rtspTesting && !state.pairing) {
+                                Text(cam.label)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { onSwitchCamera(cam) }, enabled = !state.rtspTesting && !state.pairing) {
+                                Text(cam.label)
+                            }
+                        }
                     }
                 }
             }

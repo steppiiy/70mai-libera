@@ -7,6 +7,7 @@
 - Firma dei comandi allineata all'app ufficiale: `-source=wifi` viene inserito prima di `-timestamp` nella stringa firmata e nell'URL (`md5(cgi?…&-source=wifi&-timestamp=…<connectKey>)`).
 - L'USER_ID usato è quello importato (niente più identificativo casuale di 7 cifre per questo percorso).
 - Messaggi di errore chiari in italiano con il ResultCode grezzo della dashcam (es. USER_ID non combaciante, chiave non più valida), per la diagnostica.
+- Selettore fotocamera in diretta (T800E a 3 ottiche): Frontale / Interna / Posteriore. Il cambio invia `setwifistream.cgi?&-sensor=<0|1|2>` (firmata con la connectKey) e poi prova la diretta su `rtsp://<host>:554/livestream/12`, l'unico URL RTSP della T800E (il sensore attivo si sceglie con quella cgi, non con un URL diverso). Mappatura 1=posteriore / 2=interna marcata «DA VERIFICARE» nell'app e nelle note, perché i comandi dell'anteprima non erano nei logcat.
 - Test JVM aggiunti: cifratura RSA a blocchi (round-trip con coppia di chiavi generata nel test), decifratura AES del Token, generazione della stringa di firma, validazione e parsing dell'import. Nessun segreto reale nei test o nel repository.
 
 ## 0.1.5

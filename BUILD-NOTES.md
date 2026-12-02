@@ -213,3 +213,17 @@ Le chiamate CGI dell'anteprima non erano nei logcat, quindi i formati esatti ven
 - quali cgi precedono l'RTSP (p.es. `getstreamlicensed.cgi`/`setwifistream.cgi`) e se l'anteprima richiede una di queste;
 - che la firma con `-source=wifi` + connectKey sia accettata da `getfilecount`/`getfilelist`;
 - stabilità dell'hotspot (se si spegne serve la fase BLE con `BT_AES_KEY`, non ancora implementata).
+
+### 0.1.6b — diretta a 3 fotocamere (selettore camera)
+
+Scoperta chiave per la T800E: è la classe `Mai5400HisiDashCamIntl` (config `DR5400`, plugin `"Mai5400DashCamIntl"`, SSID `70mai_T800E_`) e supporta 3 ottiche (`supportInsideCamera`/`supportRearCamera` = true).
+
+Il cambio di fotocamera **non** è un URL RTSP diverso: l'app invia una cgi firmata `setwifistream.cgi?&-sensor=<0|1|2>` (0 frontale, 1 posteriore, 2 interna) e poi ricarica lo stesso flusso. La T800E usa **sempre** `rtsp://<host>:554/livestream/12`; `/livestream/13` è riservato ai modelli 6800/6500 (funzione `M2` in `constants/c.java`), tra cui la T800E non rientra.
+
+Evidenze (classe/metodo nell'app ufficiale):
+- `com/banyac/dashcam/Mai5400HisiDashCamIntl.java`: `getWifiSSidPrefixs` → `70mai_T800E_`; `supportInsideCamera()` (riga 249), `supportRearCamera()` (riga 289), `getConfigKey()`=`DR5400`, `getPlugin()`=`"Mai5400DashCamIntl"`.
+- `com/banyac/dashcam/constants/c.java#G1()` (riga 919): `setwifistream.cgi` + param `sensor` (firmata).
+- `com/banyac/dashcam/interactor/hisicardvapi/b4.java#F()` → `manager/y.java#v()/n()` → `ui/presenter/impl/HisiMainLoadCommonRearPres.java#q2()` (requestToggleCamera) e `e2()` (valori sensor 0/1/2).
+- `com/banyac/dashcam/constants/c.java#w2()` (righe 1667-1676) + `M2()` (righe 1054-1066): `/livestream/12` vs `/13` solo per 6800/6500.
+
+Implementazione: `net/Mai70LiveStream.kt` (enum `CameraChannel` FRONT/REAR/INSIDE con i rispettivi `sensor`, `switchCgiUrl` firmata, `rtspUrl` = `/livestream/12`). Selettore «Frontale / Interna / Posteriore» nella sezione Diagnostica (accanto a «Prova video (RTSP)»): invia `setwifistream` con la connectKey di sessione e poi la sonda RTSP. Nell'UI e nelle note l'abbinamento 1↔posteriore / 2↔interna è marcato **DA VERIFICARE** (0↔frontale è certo); i cgi dell'anteprima non erano nei logcat. Test JVM in `Mai70LiveStreamTest` (mappatura sensori, URL `/livestream/12`, firma di `setwifistream` con `-sensor`/`-source=wifi`/`-timestamp`/connectKey).
