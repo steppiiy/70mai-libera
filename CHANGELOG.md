@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.7
+
+- UI ridisegnata. All'avvio l'app prova a collegarsi da sola se c'è un abbinamento importato: schermata «Connessione alla dashcam…» pulita, richiesta anticipata del permesso «Dispositivi nelle vicinanze» (rete locale) con una riga di spiegazione, e in caso di errore messaggi chiari in italiano con un pulsante «Riprova». Senza abbinamento porta direttamente a «Importa abbinamento».
+- Nuova Home con due grandi sezioni: «Live» e «Video». L'ingranaggio in alto a destra apre «Impostazioni».
+- «Live»: lettore RTSP reale (androidx media3 ExoPlayer + media3-exoplayer-rtsp, Apache-2.0, AndroidX, nessun servizio Google) su `rtsp://192.168.0.1:554/livestream/12`, con selettore ottica Fronte / Interno / Retro. Il cambio invia `setwifistream.cgi -sensor=<0|2|1>` (firmato con la chiave di sessione) e ricarica il flusso. Il traffico passa dal Wi-Fi della dashcam (il processo è vincolato a quella rete). Mappatura sensore 1=retro / 2=interno «da verificare» sul campo (vedi note); 0=fronte è certo.
+- «Video»: due modalità.
+  - «Cartelle»: le categorie (Normali / Eventi / Parcheggio / Foto) con **una scheda per ripresa**; ogni scheda mostra le ottiche disponibili come chip Fronte / Interno / Retro, ciascuno scaricabile singolarmente.
+  - «Timeline»: tutte le riprese di tutte le cartelle unite e ordinate nel tempo, raggruppate per giorno (le più recenti in alto), con gli eventi evidenziati (badge «Eventi» sul giorno e scheda colorata), le ottiche disponibili per ogni ripresa e il download toccando il chip.
+- I video scaricati vanno ora in `Movies/70mai Libera` (le foto/altro in `Download/70mai Libera`) tramite MediaStore. Logica di download invariata (servizio in foreground, un file alla volta).
+- Diagnostica, importazione abbinamento e reset/scollega spostati nella schermata «Impostazioni».
+- Nuovi test JVM: raggruppamento dei file per ottica (suffisso F/C/R/B del nome e token Front/Cabin/Rear/Back del percorso; tre ottiche in un'unica ripresa) e costruzione della Timeline (unione, ordinamento, raggruppamento per giorno, evidenza eventi, deduplica). Nessun segreto reale nei test o nel repository.
+
 ## 0.1.6
 
 - Nuova schermata «Importa abbinamento»: si incollano i dati dell'abbinamento già fatto con l'app ufficiale (USER_ID, WIFI_PUBLIC_KEY, SSID, password dell'hotspot e, opzionali, BT_AES_KEY e BT_MAC). Si può anche incollare una sola riga `USER_ID|WIFI_PUBLIC_KEY|SSID|PASSWORD` prodotta da una query su `DashCam_db`. I dati vengono validati (USER_ID solo cifre, chiave RSA X.509 leggibile) e salvati cifrati con una chiave AES-GCM del Keystore Android, nelle preferenze private dell'app. Nessuna libreria Google/Tink.

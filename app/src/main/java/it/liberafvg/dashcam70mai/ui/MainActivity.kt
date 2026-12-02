@@ -41,27 +41,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val localNetworkPermission = registerForActivityResult(
+    // Local-network permission before BindByBanya association.
+    private val localNetworkForPair = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        // Pair anyway: the diagnostics show whether the permission was granted.
-        viewModel.startPairing()
+    ) { _ -> viewModel.startPairing() }
+
+    // Local-network permission before the automatic connect.
+    private val localNetworkForConnect = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> viewModel.autoConnect() }
+
+    private fun localNetworkGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < 37) return true
+        return ContextCompat.checkSelfPermission(
+            this, MainViewModel.LOCAL_NETWORK_PERMISSION
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     /**
      * Android 17+ gates LAN traffic behind ACCESS_LOCAL_NETWORK (dropped
-     * packets, no error). With targetSdk 35 it is normally granted with
-     * INTERNET; if it is not, ask once before pairing.
+     * packets, no error). Ask once, up front, with a one-line reason before
+     * the app tries to reach the dashcam.
      */
+    private fun connectWithLocalNetworkCheck() {
+        if (!localNetworkGranted()) {
+            localNetworkForConnect.launch(MainViewModel.LOCAL_NETWORK_PERMISSION)
+            return
+        }
+        viewModel.autoConnect()
+    }
+
     private fun pairWithLocalNetworkCheck() {
-        if (Build.VERSION.SDK_INT >= 37) {
-            val granted = ContextCompat.checkSelfPermission(
-                this, MainViewModel.LOCAL_NETWORK_PERMISSION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                localNetworkPermission.launch(MainViewModel.LOCAL_NETWORK_PERMISSION)
-                return
-            }
+        if (!localNetworkGranted()) {
+            localNetworkForPair.launch(MainViewModel.LOCAL_NETWORK_PERMISSION)
+            return
         }
         viewModel.startPairing()
     }
@@ -79,40 +92,53 @@ class MainActivity : ComponentActivity() {
                     val state by viewModel.state.collectAsState()
                     val download by viewModel.download.collectAsState()
                     when (state.screen) {
-                        Screen.Connect -> ConnectScreen(
+                        Screen.Connecting -> ConnectingScreen(
                             state = state,
-                            onPair = { pairWithLocalNetworkCheck() },
-                            onConnectImported = { viewModel.connectImported() },
-                            onImport = { viewModel.goToImport() },
-                            onOpenSession = { viewModel.openExistingSession() },
-                            onManualIpChange = viewModel::setManualIp,
-                            onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
-                            onTestRtsp = { viewModel.testRtsp() },
-                            onSwitchCamera = { viewModel.switchCameraAndProbe(it) },
-                            onCopied = { viewModel.markCopied() }
+                            onConnect = { connectWithLocalNetworkCheck() },
+                            onImport = { viewModel.goToImport() }
                         )
                         Screen.Import -> ImportScreen(
                             state = state,
                             onSave = { viewModel.saveImport(it) },
                             onClear = { viewModel.clearImport() },
-                            onBack = { viewModel.backToConnect() },
+                            onBack = { viewModel.closeImport() },
                             onConsumeMessages = { viewModel.consumeImportMessages() }
                         )
-                        Screen.Files -> FileListScreen(
+                        Screen.Home -> HomeScreen(
+                            onLive = { viewModel.goLive() },
+                            onVideo = { viewModel.goVideo() },
+                            onSettings = { viewModel.goSettings() }
+                        )
+                        Screen.Live -> LiveScreen(
+                            state = state,
+                            onBack = { viewModel.goHome() },
+                            onSwitchCamera = { viewModel.switchLiveCamera(it) }
+                        )
+                        Screen.Video -> VideoScreen(
                             state = state,
                             download = download,
-                            onSelectCategory = viewModel::selectCategory,
+                            onBack = { viewModel.goHome() },
                             onRefresh = { viewModel.refreshFiles() },
+                            onSetMode = { viewModel.setVideoMode(it) },
+                            onSelectCategory = viewModel::selectCategory,
                             onDownload = { maybeStartDownload(it) },
-                            onAskDelete = viewModel::askDelete,
-                            onCancelDelete = viewModel::cancelDelete,
-                            onConfirmDelete = viewModel::confirmDelete,
                             onCancelDownload = { viewModel.cancelDownload(this) },
                             onAckDownload = viewModel::ackDownload,
-                            onDisconnect = viewModel::disconnect,
-                            onBack = viewModel::backToConnect,
                             onConsumeNotice = viewModel::consumeNotice,
                             onConsumeError = viewModel::consumeError
+                        )
+                        Screen.Settings -> SettingsScreen(
+                            state = state,
+                            onBack = { viewModel.goHome() },
+                            onImport = { viewModel.goToImport() },
+                            onReset = { viewModel.clearImport() },
+                            onDisconnect = { viewModel.disconnect() },
+                            onPair = { pairWithLocalNetworkCheck() },
+                            onManualIpChange = viewModel::setManualIp,
+                            onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
+                            onTestRtsp = { viewModel.testRtsp() },
+                            onSwitchCamera = { viewModel.switchCameraAndProbe(it) },
+                            onCopied = { viewModel.markCopied() }
                         )
                     }
                 }

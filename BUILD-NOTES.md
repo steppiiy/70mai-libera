@@ -227,3 +227,35 @@ Evidenze (classe/metodo nell'app ufficiale):
 - `com/banyac/dashcam/constants/c.java#w2()` (righe 1667-1676) + `M2()` (righe 1054-1066): `/livestream/12` vs `/13` solo per 6800/6500.
 
 Implementazione: `net/Mai70LiveStream.kt` (enum `CameraChannel` FRONT/REAR/INSIDE con i rispettivi `sensor`, `switchCgiUrl` firmata, `rtspUrl` = `/livestream/12`). Selettore «Frontale / Interna / Posteriore» nella sezione Diagnostica (accanto a «Prova video (RTSP)»): invia `setwifistream` con la connectKey di sessione e poi la sonda RTSP. Nell'UI e nelle note l'abbinamento 1↔posteriore / 2↔interna è marcato **DA VERIFICARE** (0↔frontale è certo); i cgi dell'anteprima non erano nei logcat. Test JVM in `Mai70LiveStreamTest` (mappatura sensori, URL `/livestream/12`, firma di `setwifistream` con `-sensor`/`-source=wifi`/`-timestamp`/connectKey).
+
+## 0.1.7 — UI ridisegnata, lettore RTSP, Timeline
+
+versionCode 8, versionName `0.1.7-debug`.
+
+### Navigazione
+Nuova macchina a stati (`Screen`): `Connecting` → `Home` → {`Live`, `Video`, `Settings`}, più `Import`. All'avvio, se esiste un abbinamento importato, si entra in `Connecting` e la schermata tenta `connectImported()` una sola volta (il permesso di rete locale è chiesto prima, in `MainActivity.connectWithLocalNetworkCheck()`). Senza abbinamento si va a `Import`. In caso d'errore c'è un pulsante «Riprova». Diagnostica, import e reset/scollega sono stati spostati da `ConnectScreen`/`FileListScreen` (rimossi) alla nuova `SettingsScreen`.
+
+### Permesso di rete locale (campo, 0.1.6)
+Su un telefono Android (GrapheneOS, no Play Services) la 0.1.6 falliva con timeout TCP finché il permesso «Dispositivi nelle vicinanze» (rete locale) era negato; concedendolo, import+connessione+download funzionavano. Per questo la 0.1.7 lo richiede **in anticipo** all'avvio, con una riga di spiegazione. Il permesso Sensori non viene richiesto.
+
+### Lettore in diretta — scelta libreria
+Scelto **androidx media3 ExoPlayer** con **media3-exoplayer-rtsp** (+ media3-ui), versione 1.4.1. Motivazioni: è AndroidX puro, licenza Apache-2.0, **nessun servizio o libreria Google Play**, e supporta RTSP nativamente (nessun binario nativo come LibVLC). `RtspMediaSource.Factory().setForceUseRtpTcp(true)` forza RTP su TCP (più affidabile dietro NAT dell'hotspot). Il traffico esce dal Wi-Fi della dashcam perché il processo è vincolato a quella rete (`bindProcessToNetwork` in `CameraNetwork`), quindi non serve un socketFactory custom nel player. Niente androidx.security-crypto/Tink.
+
+**Impatto sulle dimensioni**: APK da ~9,1 MB (0.1.6) a ~12,5 MB (0.1.7), +~3,4 MB per media3. Ampiamente sotto il limite di 25 MB.
+
+Nota compilazione: su questa toolchain `TopAppBar` dava un errore di opt-in sperimentale solo in `LiveScreen` quando combinato con `@OptIn(UnstableApi::class, …)`; risolto togliendo Scaffold/TopAppBar da `LiveScreen` e usando una semplice intestazione `Row`. Le altre schermate usano Scaffold+TopAppBar normalmente.
+
+### Raggruppamento file per ottica (prove da jadx)
+Da `model/hisi/HisiFileNode.java`: ogni registrazione è un nodo con i membri `master` (frontale), `cabin` (interna) e `rear` (posteriore). Da `constants/c.java`: i nomi file portano il suffisso d'ottica prima dell'estensione — `…F.MP4` (fronte), `…C.MP4` (interno/cabin), `…R.MP4` e `…B.MP4` (retro/back); le cartelle usano i token `Front`/`Cabin`/`Rear`/`Back`. `ClipGrouping` deduce l'ottica prima dal suffisso del nome e, in mancanza, dal percorso, e raggruppa i file piatti della camera per «chiave di ripresa» (nome senza suffisso d'ottica), producendo una `Recording` con una voce per ottica. Le categorie restano quelle della libreria (`Normal`/`Event`/`Parking`/`Photo`/`TimeLapse`).
+
+### Timeline
+`Timeline.build()` unisce le `Recording` di tutte le categorie, deduplica per `(categoria, chiave)`, filtra quelle con data nel nome (regex `AAAAMMGG-hhmmss`), raggruppa per giorno (più recenti in alto), ordina le riprese del giorno dal più recente, ed evidenzia i giorni con eventi (`hasEvents`). Le riprese senza data finiscono in una sezione «Senza data» in fondo.
+
+### Mappatura sensori diretta — ancora da verificare sul campo
+Invariato dalla 0.1.6: `setwifistream.cgi -sensor=0` = fronte (certo). `1` = retro e `2` = interno sono dedotti dai sorgenti (`HisiMainLoadCommonRearPres.e2()`), **non** confermati sulla camera, perché i comandi dell'anteprima non erano nei logcat. Nell'UI i pulsanti usano le etichette chiare Fronte/Interno/Retro; l'incertezza è annotata qui e nel codice, non mostrata nell'UI.
+
+### Download
+Logica invariata (`DownloadService` in foreground, un file alla volta, `MediaStoreWriter`). Cambiata solo la cartella di destinazione: `Movies/70mai Libera` per i video, `Download/70mai Libera` per il resto.
+
+### Test
+`ClipGroupingTest` (mappatura suffisso/percorso, tre ottiche in una ripresa, timestamp distinti, default fronte) e `TimelineTest` (unione+raggruppamento per giorno, sezione «Senza data», deduplica). Tutti i test JVM (`:protocol-core:test`, `:app:testDebugUnitTest`) passano. Nessun segreto reale nei test o nel repository.

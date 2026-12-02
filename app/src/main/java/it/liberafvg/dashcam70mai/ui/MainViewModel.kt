@@ -35,10 +35,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class Screen { Connect, Import, Files }
+enum class Screen { Connecting, Import, Home, Live, Video, Settings }
+
+enum class VideoMode { FOLDERS, TIMELINE }
 
 data class UiState(
-    val screen: Screen = Screen.Connect,
+    val screen: Screen = Screen.Connecting,
     val hasToken: Boolean = false,
     val hasImport: Boolean = false,
     val importError: String? = null,
@@ -59,7 +61,14 @@ data class UiState(
     val mobileDataActive: Boolean = false,
     val phase: String? = null,
     val rtspTesting: Boolean = false,
-    val liveCamera: Mai70LiveStream.CameraChannel = Mai70LiveStream.CameraChannel.FRONT
+    val liveCamera: Mai70LiveStream.CameraChannel = Mai70LiveStream.CameraChannel.FRONT,
+    val recordings: Map<Category, List<it.liberafvg.dashcam70mai.util.Recording>> = emptyMap(),
+    val timeline: List<it.liberafvg.dashcam70mai.util.DaySection> = emptyList(),
+    val videoMode: VideoMode = VideoMode.FOLDERS,
+    val connecting: Boolean = false,
+    val autoConnectTried: Boolean = false,
+    val playerReloadTick: Int = 0,
+    val cameraHost: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -69,7 +78,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         UiState(
             hasToken = app.tokenStore.hasAnyToken(),
             hasImport = app.importStore.has(),
-            manualIp = app.tokenStore.manualIp().orEmpty()
+            manualIp = app.tokenStore.manualIp().orEmpty(),
+            screen = if (app.importStore.has()) Screen.Connecting else Screen.Import
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -148,7 +158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update {
                 it.copy(
-                    screen = Screen.Files,
+                    screen = Screen.Home,
                     error = null,
                     notice = null,
                     loadingFiles = true
@@ -178,8 +188,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasImport = true,
                     importError = null,
                     importNotice = "Abbinamento importato e salvato (cifrato sul telefono).",
-                    screen = Screen.Connect,
-                    notice = "Abbinamento importato. Collegati al Wi-Fi della dashcam e tocca «Collega»."
+                    screen = Screen.Connecting,
+                    autoConnectTried = false,
+                    notice = null
                 )
             }
         }
@@ -208,7 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _state.update {
-                it.copy(pairing = true, secondsLeft = null, error = null, notice = null, diagnosing = true)
+                it.copy(pairing = true, connecting = true, autoConnectTried = true, secondsLeft = null, error = null, notice = null, diagnosing = true)
             }
             diagnosticsJob?.cancel()
             app.transport.clearAttempts()
@@ -260,10 +271,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         pairing = false,
+                        connecting = false,
                         secondsLeft = null,
                         hasToken = true,
-                        screen = Screen.Files,
+                        screen = Screen.Home,
                         loadingFiles = true,
+                        cameraHost = host,
                         error = null
                     )
                 }
@@ -368,9 +381,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         pairing = false,
+                        connecting = false,
                         secondsLeft = null,
                         hasToken = true,
-                        screen = Screen.Files,
+                        screen = Screen.Home,
                         loadingFiles = true,
                         error = null
                     )
@@ -435,12 +449,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     grouped.isNotEmpty() -> grouped.keys.first()
                     else -> Category.NORMAL
                 }
-                _state.update {
-                    it.copy(
+                val recordings = grouped.mapValues { (_, list) ->
+                    it.liberafvg.dashcam70mai.util.ClipGrouping.groupRecordings(list)
+                }
+                val timeline = it.liberafvg.dashcam70mai.util.Timeline.build(recordings.values.flatten())
+                _state.update { st ->
+                    st.copy(
                         loadingFiles = false,
                         files = grouped,
+                        recordings = recordings,
+                        timeline = timeline,
                         counts = counts,
                         selectedCategory = selected,
+                        cameraHost = app.currentHost ?: st.cameraHost,
                         error = null
                     )
                 }
@@ -540,16 +561,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = UiState(
                 hasToken = false,
                 hasImport = app.importStore.has(),
-                screen = Screen.Connect,
+                screen = if (app.importStore.has()) Screen.Connecting else Screen.Import,
+                autoConnectTried = false,
                 manualIp = app.tokenStore.manualIp().orEmpty()
             )
             refreshDiagnostics()
         }
     }
 
-    fun backToConnect() {
-        _state.update { it.copy(screen = Screen.Connect, error = null, notice = null) }
+    fun goHome() {
+        _state.update { it.copy(screen = Screen.Home, error = null, notice = null) }
+    }
+
+    /** Chiude la schermata di importazione tornando dove ha senso. */
+    fun closeImport() {
+        _state.update {
+            it.copy(
+                screen = when {
+                    it.hasToken -> Screen.Home
+                    it.hasImport -> Screen.Connecting
+                    else -> Screen.Import
+                },
+                importError = null,
+                importNotice = null
+            )
+        }
+    }
+
+    fun goLive() {
+        _state.update { it.copy(screen = Screen.Live, error = null, notice = null) }
+    }
+
+    fun goVideo() {
+        _state.update { it.copy(screen = Screen.Video, error = null, notice = null) }
+        if (_state.value.files.isEmpty()) refreshFiles(showError = true)
+    }
+
+    fun goSettings() {
+        _state.update { it.copy(screen = Screen.Settings, error = null, notice = null) }
         refreshDiagnostics()
+    }
+
+    fun setVideoMode(mode: VideoMode) {
+        _state.update { it.copy(videoMode = mode) }
+    }
+
+    /** Called from the Connecting screen (once) after the local-network permission is settled. */
+    fun autoConnect() {
+        val st = _state.value
+        if (st.pairing || st.connecting || st.hasToken) return
+        if (!app.importStore.has()) {
+            _state.update { it.copy(screen = Screen.Import) }
+            return
+        }
+        connectImported()
     }
 
     /**
@@ -601,6 +666,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * RTSP su `/livestream/12` (l'unico URL della T800E; vedi Mai70LiveStream).
      * Se non c'è una sessione, salta il cambio e prova solo il frontale.
      */
+    /**
+     * Cambio camera per il lettore in diretta: invia `setwifistream -sensor=<n>`
+     * (firmata con la chiave di sessione) e forza il ricaricamento del flusso
+     * RTSP incrementando [UiState.playerReloadTick]. Nessuna sonda diagnostica.
+     */
+    fun switchLiveCamera(channel: Mai70LiveStream.CameraChannel) {
+        if (_state.value.rtspTesting) return
+        _state.update { it.copy(liveCamera = channel, rtspTesting = true) }
+        viewModelScope.launch {
+            try {
+                val wifi = app.cameraNetwork.refresh(waitMs = 2_000L)
+                val candidates = CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                val host = _state.value.cameraHost
+                    ?: candidates.firstOrNull { app.transport.tcpProbe(it, port = 80, timeoutMs = 2_000) }
+                if (host != null) {
+                    val token = app.tokenStore.getToken(Authority(host = host, port = DashcamApp.CAMERA_PORT))
+                    if (!token.isNullOrBlank()) {
+                        val authority = Authority(host = host, port = DashcamApp.CAMERA_PORT, token = token)
+                        val ts = System.currentTimeMillis() / 1000L
+                        val url = Mai70LiveStream.switchCgiUrl(authority, channel, ts)
+                        runCatching { app.transport.exchange(url, 8_000) }
+                    }
+                    _state.update { it.copy(cameraHost = host) }
+                }
+            } finally {
+                _state.update { it.copy(rtspTesting = false, playerReloadTick = it.playerReloadTick + 1) }
+            }
+        }
+    }
+
     fun switchCameraAndProbe(channel: Mai70LiveStream.CameraChannel) {
         if (_state.value.pairing || _state.value.rtspTesting) return
         viewModelScope.launch {
@@ -751,6 +846,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 pairing = false,
+                connecting = false,
                 secondsLeft = null,
                 diagnosing = false,
                 error = message,

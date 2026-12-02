@@ -21,8 +21,8 @@ data class DownloadTarget(
 
 object MediaStoreWriter {
 
-    const val VIDEO_FOLDER = "Movies/70mai"
-    const val OTHER_FOLDER = "Download/70mai"
+    const val VIDEO_FOLDER = "Movies/70mai Libera"
+    const val OTHER_FOLDER = "Download/70mai Libera"
 
     fun folderLabel(entry: FileEntry): String =
         if (FilePresentation.isVideo(entry)) VIDEO_FOLDER else OTHER_FOLDER
