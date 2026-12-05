@@ -27,6 +27,7 @@ import it.liberafvg.dashcam70mai.net.CameraRtsp
 import it.liberafvg.dashcam70mai.net.Mai70LiveStream
 import com.github.trunone.mai70protocol.models.Authority
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
+import it.liberafvg.dashcam70mai.util.ErrorChain
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,7 +70,13 @@ data class UiState(
     val autoConnectTried: Boolean = false,
     val playerReloadTick: Int = 0,
     val cameraHost: String? = null,
-    val connected: Boolean = false
+    val connected: Boolean = false,
+    /** Diretta pronta: modalità album chiusa, il lettore può partire. */
+    val liveReady: Boolean = false,
+    val livePreparing: Boolean = false,
+    /** Log della diretta: tentativi del lettore con cause, sonda RTSP. */
+    val liveLog: String = "",
+    val liveProbing: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -274,14 +281,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         secondsLeft = null,
                         hasToken = true,
                         screen = Screen.Home,
-                        loadingFiles = true,
+                        loadingFiles = false,
                         cameraHost = host,
                         connected = true,
                         error = null
                     )
                 }
                 connectWatchdog?.cancel()
-                refreshFiles(showError = true)
+                // 0.1.9: NIENTE elenco file qui. getFileCounts/listFiles attivano
+                // setaccessalbum (modalità album), che ferma la diretta e la
+                // registrazione. I file si leggono solo entrando in «Video».
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -584,6 +593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun goHome() {
+        if (_state.value.screen == Screen.Video) leaveAlbumIfIdle()
         // La Home esiste solo a connessione riuscita (SecretKeyConfirm ok).
         _state.update {
             if (it.connected) it.copy(screen = Screen.Home, error = null, notice = null)
@@ -603,12 +613,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun goLive() {
-        _state.update { it.copy(screen = Screen.Live, error = null, notice = null) }
+        _state.update { it.copy(screen = Screen.Live, error = null, notice = null, liveReady = false) }
+        prepareLive()
+    }
+
+    /**
+     * Prima della diretta: esce dalla modalità album (`setaccessalbum.cgi
+     * -enable=1`, come fa l'app ufficiale uscendo dall'album:
+     * `manager/c0.j()` → `hisicardvapi/c.E()` → `constants/c.Z1(false)`),
+     * poi registra di nuovo il telefono e fa partire il lettore.
+     */
+    fun prepareLive() {
+        viewModelScope.launch {
+            _state.update { it.copy(livePreparing = true) }
+            val host = _state.value.cameraHost ?: app.currentHost
+            noteLive("— Diretta: preparazione (host ${host ?: "sconosciuto"}) —")
+            try {
+                runCatching { app.cameraNetwork.refresh(waitMs = 2_000L) }
+                val client = app.client ?: host?.let { app.newClient(it) }
+                if (client != null) {
+                    val exited = runCatching { client.setAlbumMode(enable = false) }
+                    noteLive("setaccessalbum -enable=1 (esci dall'album): " +
+                        exited.fold({ if (it) "ok" else "nessuna conferma" }, { ErrorChain.format(it).lineSequence().first() }))
+                    val ip = app.cameraNetwork.lastSnapshot.phoneIpv4
+                    if (!ip.isNullOrBlank()) {
+                        val reg = runCatching { client.register(ip) }
+                        noteLive("client.cgi register $ip: " + reg.fold({ if (it) "ok" else "non confermato" }, { it.javaClass.simpleName }))
+                    }
+                } else {
+                    noteLive("nessun client: salto setaccessalbum")
+                }
+            } finally {
+                _state.update { it.copy(livePreparing = false, liveReady = true, playerReloadTick = it.playerReloadTick + 1) }
+            }
+        }
+    }
+
+    fun noteLive(text: String) {
+        val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ITALY).format(java.util.Date())
+        _state.update {
+            val joined = (it.liveLog + "\n" + "$ts $text").trim()
+            it.copy(liveLog = if (joined.length > 20_000) joined.takeLast(20_000) else joined)
+        }
+    }
+
+    fun clearLiveLog() {
+        _state.update { it.copy(liveLog = "") }
+    }
+
+    /** Sonda RTSP completa (OPTIONS, DESCRIBE+SDP, SETUP/PLAY TCP e UDP). */
+    fun runLiveProbe() {
+        if (_state.value.liveProbing) return
+        viewModelScope.launch {
+            _state.update { it.copy(liveProbing = true) }
+            try {
+                val wifi = runCatching { app.cameraNetwork.refresh(waitMs = 2_000L) }.getOrNull()
+                val host = _state.value.cameraHost ?: app.currentHost ?: wifi?.gateway ?: "192.168.0.1"
+                app.client?.let { c ->
+                    val r = runCatching { c.setAlbumMode(enable = false) }
+                    noteLive("sonda: setaccessalbum -enable=1: " + r.fold({ if (it) "ok" else "nessuna conferma" }, { it.javaClass.simpleName }))
+                }
+                val rtsp = CameraRtsp(
+                    socketFactoryProvider = { app.cameraNetwork.network()?.socketFactory },
+                    note = { app.transport.note(it) }
+                )
+                val report = runCatching { rtsp.liveProbe(host) }.getOrElse { "Sonda fallita:\n" + ErrorChain.format(it) }
+                noteLive("— Sonda RTSP —\n" + report.trimEnd())
+            } finally {
+                _state.update { it.copy(liveProbing = false) }
+            }
+        }
     }
 
     fun goVideo() {
         _state.update { it.copy(screen = Screen.Video, error = null, notice = null) }
-        if (_state.value.files.isEmpty()) refreshFiles(showError = true)
+        // Sempre: rientra in modalità album (serve a elencare e scaricare).
+        refreshFiles(showError = true)
+    }
+
+    /** Uscendo da «Video»: chiude la modalità album (riprende la registrazione). */
+    private fun leaveAlbumIfIdle() {
+        if (download.value is DownloadUiState.Running) return
+        val client = app.client ?: return
+        viewModelScope.launch { runCatching { client.setAlbumMode(enable = false) } }
     }
 
     fun goSettings() {

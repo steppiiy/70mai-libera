@@ -115,7 +115,11 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onBack = { viewModel.goHome() },
                             onSwitchCamera = { viewModel.switchLiveCamera(it) },
-                            socketFactory = { viewModel.cameraSocketFactory() }
+                            socketFactory = { viewModel.cameraSocketFactory() },
+                            onLog = { viewModel.noteLive(it) },
+                            onProbe = { viewModel.runLiveProbe() },
+                            onRetry = { viewModel.prepareLive() },
+                            onCopied = { viewModel.markCopied() }
                         )
                         Screen.Video -> VideoScreen(
                             state = state,
@@ -141,7 +145,8 @@ class MainActivity : ComponentActivity() {
                             onRefreshDiagnostics = { viewModel.refreshDiagnostics() },
                             onTestRtsp = { viewModel.testRtsp() },
                             onSwitchCamera = { viewModel.switchCameraAndProbe(it) },
-                            onCopied = { viewModel.markCopied() }
+                            onCopied = { viewModel.markCopied() },
+                            onLiveProbe = { viewModel.runLiveProbe() }
                         )
                     }
                 }

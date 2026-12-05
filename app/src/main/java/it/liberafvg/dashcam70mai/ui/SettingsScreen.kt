@@ -56,7 +56,8 @@ fun SettingsScreen(
     onRefreshDiagnostics: () -> Unit,
     onTestRtsp: () -> Unit,
     onSwitchCamera: (Mai70LiveStream.CameraChannel) -> Unit,
-    onCopied: () -> Unit
+    onCopied: () -> Unit,
+    onLiveProbe: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -171,7 +172,10 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 if (state.diagnosticText.isNotBlank()) {
-                                    clipboard.setText(AnnotatedString(state.diagnosticText))
+                                    clipboard.setText(AnnotatedString(
+                                        state.diagnosticText +
+                                            if (state.liveLog.isNotBlank()) "\n\n=== Diretta ===\n" + state.liveLog else ""
+                                    ))
                                     onCopied()
                                 }
                             },
@@ -204,6 +208,27 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text("Diagnostica diretta", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Sonda RTSP completa: OPTIONS, DESCRIBE con SDP intero, SETUP+PLAY via TCP e via UDP, più i tentativi del lettore con tutte le cause d'errore.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onLiveProbe, enabled = !state.liveProbing && state.connected) {
+                    Text(if (state.liveProbing) "Sonda in corso…" else "Sonda RTSP")
+                }
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(state.liveLog))
+                    onCopied()
+                }, enabled = state.liveLog.isNotBlank()) { Text("Copia diagnostica") }
+            }
+            if (state.liveLog.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(state.liveLog, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.fillMaxWidth())
             }
 
             Spacer(Modifier.height(24.dp))

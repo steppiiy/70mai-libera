@@ -276,3 +276,26 @@ Nella 0.1.7 `MainViewModel.autoConnect()` iniziava con
 
 ### Limiti
 Non provato con la dashcam (nessun accesso fisico). La logica di navigazione è nel ViewModel Android, non coperta da test JVM; i test esistenti (69) passano.
+
+## 0.1.9 — diretta: modalità album, catena UDP/TCP, diagnostica RTSP
+
+### Riscontro sul campo (0.1.8, 5/12)
+Connessione OK (SecretKeyConfirm, Home). Live: `ERROR_CODE_IO_UNSPECIFIED` quasi subito, anche dopo «Riprova» e su Interno/Retro. L'app ufficiale il 2/12 mostrava la diretta con IJKPlayer su `rtsp://192.168.0.1:554/livestream/12`.
+
+### Cosa fa l'app ufficiale (jadx)
+- URL: `constants/c.v2()` → `w2(true, null)` → `rtsp://<host>:554/livestream/12` (T800E non è in `M2()`, quindi niente `/13`). Nessun URL http/ts né porta 8554 per la diretta principale.
+- Sequenza prima della diretta (`ui/presenter/impl/HisiMainLoadSuperPresenter`): `hisicardvapi.a0` (stato SD) → classe interna `k.onResponse` → `t0()` → `hisicardvapi.h.F()` = `getAllMenu.cgi` (`c.E()`, costante `f26373x`) → classe `m.onResponse/a` → `setMediaUrl(s0())` + `load()`. Nessun `startpreview`/`workmodecmd`/`setlivestream`: il cambio ottica usa `setwifistream.cgi -sensor` (`HisiMainLoadCommonRearPres.q2()/e2()`).
+- Modalità album: `setaccessalbum.cgi` (`c.X`), `c.Z1(ctx, z)` con il valore del parametro dipende dallo stato richiesto; `manager/c0.g()` → `hisicardvapi/c.H()` entra, `c0.j()` → `c.E()` esce, chiamato da `ui/presenter/impl/k3.onBackPressed()` (uscita dall'album) e `utils/f0.L()`. La nostra libreria (`Mai70Client.prepareCameraAccess`) entra in album prima di `getFileCounts`/`listFiles`, e la 0.1.8 chiamava `refreshFiles()` subito dopo la connessione → **dashcam in modalità album quando si apriva Live** (causa più probabile).
+- Lettore: `utils/f0.T0()` sceglie `IjkRtspStreamPlayerFragment` (`viewer/f.c()`); per Mai5400 `rtspLowDelay()==true` → `codecLowDelay`. `setOverTcp()` solo se `f0.o2()`: plugin in {Mai2820, Mai2820Intl, Mai2821Intl} **e** telefono vivo V2458A/V2502A/V2156A → per la T800E **UDP** (default FFmpeg). Opzioni IJK in `IjkVideoView.createPlayer()`: `analyzeduration=1`, `analyzemaxduration=100`, `probesize=200`, `flush_packets=1`, `fast=1`, `packet-buffering=0`, `min-frames=2`, `max_cached_duration=3`, `infbuf=1`, `framedrop=5`, `reconnect=3`, `codec_low_delay=1`, `mediacodec-hevc` se il flusso è H.265 (`f0.p()`: "hevc" per `H265`). Nessun user-agent o timeout RTSP particolare.
+
+### Cosa fa ora la 0.1.9
+1. Niente elenco file dopo la connessione; Video rientra in album, uscendo da Video l'album viene chiuso (se non c'è un download in corso).
+2. Entrando in Live: `setaccessalbum -enable=1`, `client.cgi register`, poi lettore.
+3. Catena media3: UDP (process-bound, come IJK) → TCP → TCP + `setSocketFactory(network.socketFactory)`; `setTimeoutMs(8000)`, 12 s per tentativo, log con la catena completa delle cause (`ErrorChain`). Nota: in media3 il socketFactory vale solo per la connessione RTSP/TCP; l'RTP UDP usa DatagramSocket che segue `bindProcessToNetwork`.
+4. Sonda RTSP (`CameraRtsp.liveProbe`): OPTIONS, DESCRIBE con SDP intero (fino a 8 kB, codec e `a=control`), SETUP+PLAY su TCP interleaved (byte e marcatori `$` in 2,5 s) e su UDP (pacchetti RTP ricevuti in 2,5 s), TEARDOWN. Dice se la camera manda davvero dati e con quale codec.
+
+### LibVLC valutato e scartato
+`org.videolan.android:libvlc-all:3.6.0`: `libvlc.so` arm64-v8a = 43,2 MB non compressa (~19,5 MB compressa); con AGP gli .so sono non compressi nell'APK → APK oltre 50 MB, anche compresso ~32 MB: sopra il limite di 25 MB. Si riconsidera solo se la sonda dimostra un formato che media3 non gestisce (media3 1.4.1 RTSP supporta H.264, H.265, AAC, ecc.).
+
+### Da verificare sul campo
+Che la causa sia davvero la modalità album; quale trasporto funziona; il codec nell'SDP.

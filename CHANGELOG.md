@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9
+
+- Live: probabile causa del fallimento trovata. Dopo la connessione l'app leggeva subito l'elenco dei file, e la libreria chiama `setaccessalbum.cgi` (modalità album) prima di ogni elenco: in quella modalità la dashcam ferma diretta e registrazione. Ora i file si leggono solo entrando in «Video»; uscendo da Video la modalità album viene chiusa; entrando in «Live» l'app manda `setaccessalbum -enable=1` (come l'app ufficiale uscendo dall'album) e registra di nuovo il telefono prima di avviare il lettore.
+- Lettore: catena di tentativi UDP (trasporto predefinito dell'app ufficiale) → RTP su TCP → RTP su TCP con socketFactory della camera, 12 s ciascuno; ogni errore viene registrato con tutte le cause.
+- Live: pulsante «Dettagli» con il log completo, «Sonda RTSP» e «Copia diagnostica».
+- Impostazioni: nuova «Diagnostica diretta» con sonda RTSP completa (OPTIONS, DESCRIBE con SDP intero, SETUP+PLAY via TCP con conteggio dei byte e via UDP con conteggio dei pacchetti RTP); il «Copia» della diagnostica include anche il log della diretta.
+- Nuovi test JVM: lettura SDP (codec e URL di controllo) e catena dei tentativi/cause d'errore.
+
 ## 0.1.8
 
 - **Corretto**: «Riprova a collegarti» non faceva nulla. Causa: nella 0.1.7 il collegamento automatico e il pulsante si fermavano in silenzio se sul telefono c'era già una chiave di sessione salvata (sempre vero dopo aver usato la 0.1.6). Ora ogni tentativo rifà SecretKeyConfirm, a prescindere dal vecchio token.

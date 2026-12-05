@@ -3,6 +3,7 @@ package it.liberafvg.dashcam70mai.net
 import it.liberafvg.dashcam70mai.util.ConnectionErrors
 import it.liberafvg.dashcam70mai.util.ErrorKind
 import it.liberafvg.dashcam70mai.util.ProbeAttempt
+import it.liberafvg.dashcam70mai.util.RtspSdp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -97,6 +98,108 @@ class CameraRtsp(
         RtspResult(reachable, describeOk, okPath, okSdp)
     }
 
+    /**
+     * Sonda completa della diretta (0.1.9), solo per la diagnostica:
+     * OPTIONS → DESCRIBE (SDP intero) → SETUP via TCP interleaved + PLAY
+     * (conta i byte '$' ricevuti) → SETUP via UDP + PLAY (conta i
+     * pacchetti RTP che arrivano su una DatagramSocket). Ogni passo finisce
+     * nel testo restituito, con riga di stato e intestazioni rilevanti.
+     */
+    suspend fun liveProbe(ip: String, port: Int = 554, path: String = "/livestream/12"): String =
+        withContext(Dispatchers.IO) {
+            val log = StringBuilder()
+            fun line(t: String) { log.append(t).append('\n') }
+            val url = "rtsp://$ip:$port$path"
+            line("Sonda RTSP diretta: $url")
+            var sdp: String? = null
+            var base = url
+            var cseq = 1
+            // OPTIONS + DESCRIBE sulla stessa connessione
+            runCatching {
+                openSocket(ip, port).use { s ->
+                    val out = s.getOutputStream(); val inp = BufferedInputStream(s.getInputStream())
+                    send(out, "OPTIONS $url RTSP/1.0\r\nCSeq: ${cseq++}\r\n$UA\r\n\r\n")
+                    val o = readMessage(inp)
+                    line("OPTIONS → ${o.statusLine.ifBlank { "nessuna risposta" }}; Public: ${o.headers["public"] ?: "—"}; Server: ${o.headers["server"] ?: "—"}")
+                    send(out, "DESCRIBE $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nAccept: application/sdp\r\n$UA\r\n\r\n")
+                    val d = readMessage(inp, wantBody = true, maxBody = 8_000)
+                    line("DESCRIBE → ${d.statusLine.ifBlank { "nessuna risposta" }}; Content-Base: ${d.headers["content-base"] ?: "—"}")
+                    sdp = d.body
+                    d.headers["content-base"]?.let { base = it }
+                }
+            }.onFailure { line("OPTIONS/DESCRIBE: ${ConnectionErrors.formatException(it)}") }
+            val sdpText = sdp
+            if (sdpText == null) {
+                line("Nessun SDP: mi fermo qui.")
+                return@withContext log.toString()
+            }
+            line("SDP completo:")
+            sdpText.lines().forEach { if (it.isNotBlank()) line("  " + it.trim()) }
+            val video = RtspSdp.firstVideo(sdpText)
+            line("Video: codec ${video?.codec ?: "?"}, control ${video?.control ?: "?"}")
+            val track = RtspSdp.trackUrl(base, url, video?.control)
+            line("URL traccia per SETUP: $track")
+
+            // SETUP via TCP interleaved + PLAY
+            runCatching {
+                openSocket(ip, port).use { s ->
+                    s.soTimeout = 4_000
+                    val out = s.getOutputStream(); val inp = BufferedInputStream(s.getInputStream())
+                    send(out, "SETUP $track RTSP/1.0\r\nCSeq: ${cseq++}\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n$UA\r\n\r\n")
+                    val r = readMessage(inp)
+                    line("SETUP TCP → ${r.statusLine.ifBlank { "nessuna risposta" }}; Transport: ${r.headers["transport"] ?: "—"}; Session: ${r.headers["session"] ?: "—"}")
+                    val session = r.headers["session"]?.substringBefore(';')?.trim()
+                    if (r.statusCode == 200 && session != null) {
+                        send(out, "PLAY $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: $session\r\nRange: npt=0.000-\r\n$UA\r\n\r\n")
+                        val pl = readMessage(inp)
+                        line("PLAY TCP → ${pl.statusLine.ifBlank { "nessuna risposta" }}")
+                        var bytes = 0; var dollars = 0
+                        val buf = ByteArray(4096)
+                        val end = System.currentTimeMillis() + 2_500
+                        try {
+                            while (System.currentTimeMillis() < end) {
+                                val n = inp.read(buf); if (n <= 0) break
+                                bytes += n; for (i in 0 until n) if (buf[i] == '$'.code.toByte()) dollars++
+                                if (bytes > 200_000) break
+                            }
+                        } catch (_: Exception) {}
+                        line("Dati TCP ricevuti in 2,5 s: $bytes byte (marcatori '$': $dollars)")
+                        runCatching { send(out, "TEARDOWN $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: $session\r\n$UA\r\n\r\n") }
+                    }
+                }
+            }.onFailure { line("SETUP/PLAY TCP: ${ConnectionErrors.formatException(it)}") }
+
+            // SETUP via UDP + PLAY
+            runCatching {
+                val rtp = java.net.DatagramSocket(0)
+                rtp.soTimeout = 500
+                rtp.use { ds ->
+                    val cp = ds.localPort
+                    openSocket(ip, port).use { s ->
+                        val out = s.getOutputStream(); val inp = BufferedInputStream(s.getInputStream())
+                        send(out, "SETUP $track RTSP/1.0\r\nCSeq: ${cseq++}\r\nTransport: RTP/AVP;unicast;client_port=$cp-${cp + 1}\r\n$UA\r\n\r\n")
+                        val r = readMessage(inp)
+                        line("SETUP UDP (porta $cp) → ${r.statusLine.ifBlank { "nessuna risposta" }}; Transport: ${r.headers["transport"] ?: "—"}; Session: ${r.headers["session"] ?: "—"}")
+                        val session = r.headers["session"]?.substringBefore(';')?.trim()
+                        if (r.statusCode == 200 && session != null) {
+                            send(out, "PLAY $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: $session\r\nRange: npt=0.000-\r\n$UA\r\n\r\n")
+                            val pl = readMessage(inp)
+                            line("PLAY UDP → ${pl.statusLine.ifBlank { "nessuna risposta" }}")
+                            var packets = 0; var bytes = 0
+                            val pkt = java.net.DatagramPacket(ByteArray(2048), 2048)
+                            val end = System.currentTimeMillis() + 2_500
+                            while (System.currentTimeMillis() < end) {
+                                try { ds.receive(pkt); packets++; bytes += pkt.length } catch (_: java.net.SocketTimeoutException) {}
+                            }
+                            line("Pacchetti RTP UDP ricevuti in 2,5 s: $packets ($bytes byte)")
+                            runCatching { send(out, "TEARDOWN $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: $session\r\n$UA\r\n\r\n") }
+                        }
+                    }
+                }
+            }.onFailure { line("SETUP/PLAY UDP: ${ConnectionErrors.formatException(it)}") }
+            log.toString()
+        }
+
     private fun openSocket(ip: String, port: Int): Socket {
         val factory = socketFactoryProvider()
         val socket = factory?.createSocket() ?: Socket()
@@ -114,7 +217,7 @@ class CameraRtsp(
      * Reads one RTSP response: the status line, headers, and (when asked and
      * a Content-Length is present) up to [MAX_SDP] bytes of the SDP body.
      */
-    private fun readMessage(input: BufferedInputStream, wantBody: Boolean = false): RtspResponse {
+    private fun readMessage(input: BufferedInputStream, wantBody: Boolean = false, maxBody: Int = MAX_SDP): RtspResponse {
         val headerText = StringBuilder()
         var last4 = 0
         // Read until CRLFCRLF (end of headers).
@@ -138,7 +241,7 @@ class CameraRtsp(
         if (wantBody) {
             val len = headers["content-length"]?.toIntOrNull()
             if (len != null && len > 0) {
-                val cap = minOf(len, MAX_SDP)
+                val cap = minOf(len, maxBody)
                 val buf = ByteArray(cap)
                 var read = 0
                 try {
