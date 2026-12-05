@@ -68,7 +68,8 @@ data class UiState(
     val connecting: Boolean = false,
     val autoConnectTried: Boolean = false,
     val playerReloadTick: Int = 0,
-    val cameraHost: String? = null
+    val cameraHost: String? = null,
+    val connected: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,6 +88,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var countdownJob: Job? = null
     private var diagnosticsJob: Job? = null
+    private var connectJob: Job? = null
+    private var connectWatchdog: Job? = null
 
     /** Context of the current/last run, so the report can be rebuilt live. */
     @Volatile
@@ -154,20 +157,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openExistingSession() {
-        viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    screen = Screen.Home,
-                    error = null,
-                    notice = null,
-                    loadingFiles = true
-                )
-            }
-            refreshFiles(showError = true)
-        }
-    }
-
     // ---- Import "Importa abbinamento" ---------------------------------
 
     fun goToImport() {
@@ -211,19 +200,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * power-button press, no cloud).
      */
     fun connectImported() {
-        if (_state.value.pairing) return
+        if (_state.value.pairing || _state.value.connecting) return
         val imported = app.importStore.load()
         if (imported == null) {
-            _state.update { it.copy(error = "Nessun abbinamento importato. Tocca «Importa abbinamento».") }
+            _state.update { it.copy(autoConnectTried = true, error = "Nessun abbinamento importato. Tocca «Importa abbinamento».") }
             return
         }
-        viewModelScope.launch {
-            _state.update {
-                it.copy(pairing = true, connecting = true, autoConnectTried = true, secondsLeft = null, error = null, notice = null, diagnosing = true)
-            }
-            diagnosticsJob?.cancel()
+        // Stato impostato SUBITO (non dentro la coroutine), così due chiamate
+        // ravvicinate non partono entrambe e la UI mostra subito l'avanzamento.
+        _state.update {
+            it.copy(pairing = true, connecting = true, connected = false, autoConnectTried = true, secondsLeft = null, error = null, notice = null, diagnosing = true)
+        }
+        diagnosticsJob?.cancel()
+        connectWatchdog?.cancel()
+        connectJob = viewModelScope.launch {
             app.transport.clearAttempts()
-            publishReport(candidates = emptyList(), phase = "cerco il Wi-Fi della dashcam…")
+            publishReport(candidates = emptyList(), phase = "Passo 1/4: cerco il Wi-Fi della dashcam…")
+            if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(app, LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                failPairing(
+                    "Permesso «Dispositivi nelle vicinanze» (rete locale) negato: senza, Android blocca il traffico verso la dashcam. Consentilo in Impostazioni › App › 70mai Libera › Autorizzazioni e tocca «Riprova».",
+                    app.cameraNetwork.lastSnapshot, emptyList()
+                )
+                return@launch
+            }
             try {
                 val wifi = app.cameraNetwork.refresh(waitMs = 5_000L)
                 val candidates = CameraIps.candidates(
@@ -232,7 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     phoneIpv4 = wifi.phoneIpv4
                 )
                 _state.update { it.copy(mobileDataActive = wifi.mobileDataActive) }
-                publishReport(wifi, candidates, "provo gli indirizzi (TCP porta 80, poi HTTP)…")
+                publishReport(wifi, candidates, "Passo 2/4: cerco la dashcam sulla rete (TCP porta 80)…")
                 if (wifi.networkPermissionLikelyBlocked) {
                     failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
                     return@launch
@@ -243,7 +242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     failPairing(DiagnosticReport.userMessage(wifi, app.transport.attempts), wifi, candidates)
                     return@launch
                 }
-                publishReport(phase = "dashcam trovata su $host: SecretKeyConfirm…")
+                publishReport(phase = "Passo 3/4: dashcam trovata su $host, scambio chiavi (SecretKeyConfirm)…")
                 val clientIp = app.cameraNetwork.lastSnapshot.phoneIpv4 ?: "192.168.0.20"
                 val client = app.newClient(host)
                 val pairing = CameraPairing(
@@ -263,7 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val connectKey = (outcome as CameraPairing.Outcome.Success).token
                 app.tokenStore.saveToken(Authority(host = host, port = DashcamApp.CAMERA_PORT), connectKey)
-                publishReport(phase = "chiave di sessione ottenuta: registro il telefono (client.cgi)…")
+                publishReport(phase = "Passo 4/4: chiave di sessione ottenuta, registro il telefono (client.cgi)…")
                 val registered = runCatching { client.register(clientIp) }.getOrDefault(false)
                 noteApp(host, if (registered) "client.cgi register: accettato" else "client.cgi register: non confermato (proseguo comunque)")
                 countdownJob?.cancel()
@@ -277,9 +276,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         screen = Screen.Home,
                         loadingFiles = true,
                         cameraHost = host,
+                        connected = true,
                         error = null
                     )
                 }
+                connectWatchdog?.cancel()
                 refreshFiles(showError = true)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -301,6 +302,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     DiagnosticReport.userMessage(wifi, app.transport.attempts, e.message),
                     wifi,
                     CameraIps.candidates(_state.value.manualIp, wifi.gateway, wifi.phoneIpv4)
+                )
+            }
+        }
+        // Rete di sicurezza: un tentativo non resta mai appeso in silenzio.
+        connectWatchdog = viewModelScope.launch {
+            delay(CONNECT_TIMEOUT_MS)
+            if (_state.value.connecting) {
+                connectJob?.cancel()
+                failPairing(
+                    "La connessione non si è conclusa entro ${CONNECT_TIMEOUT_MS / 1000} secondi (fase: ${reportPhase ?: "—"}). Controlla di essere sul Wi-Fi della dashcam e tocca «Riprova». Se si ripete, tocca «Copia diagnostica» e incollala in chat.",
+                    app.cameraNetwork.lastSnapshot,
+                    reportCandidates
                 )
             }
         }
@@ -386,6 +399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         hasToken = true,
                         screen = Screen.Home,
                         loadingFiles = true,
+                        connected = true,
                         error = null
                     )
                 }
@@ -570,18 +584,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun goHome() {
-        _state.update { it.copy(screen = Screen.Home, error = null, notice = null) }
+        // La Home esiste solo a connessione riuscita (SecretKeyConfirm ok).
+        _state.update {
+            if (it.connected) it.copy(screen = Screen.Home, error = null, notice = null)
+            else it.copy(screen = Screen.Connecting, autoConnectTried = false, notice = null)
+        }
     }
 
     /** Chiude la schermata di importazione tornando dove ha senso. */
     fun closeImport() {
         _state.update {
             it.copy(
-                screen = when {
-                    it.hasToken -> Screen.Home
-                    it.hasImport -> Screen.Connecting
-                    else -> Screen.Import
-                },
+                screen = if (it.hasImport) Screen.Connecting else Screen.Import,
                 importError = null,
                 importNotice = null
             )
@@ -606,16 +620,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(videoMode = mode) }
     }
 
-    /** Called from the Connecting screen (once) after the local-network permission is settled. */
+    /**
+     * Avvia un tentativo di collegamento. Chiamata all'avvio, al ritorno in
+     * primo piano e dal pulsante «Riprova». NON è bloccata dalla presenza di
+     * un vecchio token: la riconnessione locale rifà sempre SecretKeyConfirm.
+     */
     fun autoConnect() {
         val st = _state.value
-        if (st.pairing || st.connecting || st.hasToken) return
+        if (st.pairing || st.connecting) return
         if (!app.importStore.has()) {
             _state.update { it.copy(screen = Screen.Import) }
             return
         }
         connectImported()
     }
+
+    /**
+     * Ritorno in primo piano: se siamo sulla schermata di connessione, non
+     * siamo collegati e non c'è un tentativo in corso, riprova da solo.
+     */
+    fun onForeground() {
+        val st = _state.value
+        if (st.screen != Screen.Connecting || st.connected || st.pairing || st.connecting) return
+        if (!st.autoConnectTried || st.error == null) return
+        // Solo se il permesso di rete locale c'è: evita cicli con la finestra
+        // del permesso (che a sua volta provoca onResume).
+        val permOk = Build.VERSION.SDK_INT < 37 ||
+            ContextCompat.checkSelfPermission(app, LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        if (permOk) {
+            // Riarma l'avvio automatico: la ConnectingScreen richiama onConnect
+            // (passando dal controllo permessi dell'Activity).
+            _state.update { it.copy(autoConnectTried = false) }
+        }
+    }
+
+    /** SocketFactory della rete Wi-Fi della camera, per il lettore RTSP. */
+    fun cameraSocketFactory(): javax.net.SocketFactory? =
+        app.cameraNetwork.network()?.socketFactory
 
     /**
      * 1. TCP connect to port 80 on every candidate (3 s each), through the
@@ -829,6 +870,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun failPairing(message: String, wifi: WifiDiagnostic, candidates: List<String>) {
+        countdownJob?.cancel()
         app.transport.note(
             ProbeAttempt(
                 ip = app.currentHost,
@@ -847,6 +889,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 pairing = false,
                 connecting = false,
+                connected = false,
                 secondsLeft = null,
                 diagnosing = false,
                 error = message,
@@ -906,6 +949,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val PAIR_SECONDS = 30
+        const val CONNECT_TIMEOUT_MS = 75_000L
         const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

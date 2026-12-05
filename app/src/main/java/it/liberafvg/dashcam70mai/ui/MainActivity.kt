@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshDiagnostics(waitMs = 2_000L)
+        viewModel.onForeground()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,7 +96,8 @@ class MainActivity : ComponentActivity() {
                         Screen.Connecting -> ConnectingScreen(
                             state = state,
                             onConnect = { connectWithLocalNetworkCheck() },
-                            onImport = { viewModel.goToImport() }
+                            onImport = { viewModel.goToImport() },
+                            onCopied = { viewModel.markCopied() }
                         )
                         Screen.Import -> ImportScreen(
                             state = state,
@@ -112,7 +114,8 @@ class MainActivity : ComponentActivity() {
                         Screen.Live -> LiveScreen(
                             state = state,
                             onBack = { viewModel.goHome() },
-                            onSwitchCamera = { viewModel.switchLiveCamera(it) }
+                            onSwitchCamera = { viewModel.switchLiveCamera(it) },
+                            socketFactory = { viewModel.cameraSocketFactory() }
                         )
                         Screen.Video -> VideoScreen(
                             state = state,

@@ -62,7 +62,8 @@ import it.liberafvg.dashcam70mai.util.CameraAngle
 fun LiveScreen(
     state: UiState,
     onBack: () -> Unit,
-    onSwitchCamera: (Mai70LiveStream.CameraChannel) -> Unit
+    onSwitchCamera: (Mai70LiveStream.CameraChannel) -> Unit,
+    socketFactory: () -> javax.net.SocketFactory?
 ) {
     val context = LocalContext.current
     val host = state.cameraHost
@@ -70,6 +71,7 @@ fun LiveScreen(
 
     var playerError by remember { mutableStateOf<String?>(null) }
     var buffering by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
 
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -81,6 +83,7 @@ fun LiveScreen(
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     buffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) playing = true
                 }
             })
         }
@@ -88,19 +91,34 @@ fun LiveScreen(
 
     // (Ri)carica il flusso al primo ingresso, al cambio host o dopo un cambio ottica.
     LaunchedEffect(rtspUrl, state.playerReloadTick) {
-        if (rtspUrl == null) return@LaunchedEffect
+        if (rtspUrl == null) {
+            playerError = "Dashcam non collegata: nessun indirizzo della camera. Torna indietro e ricollegati."
+            return@LaunchedEffect
+        }
         playerError = null
         buffering = true
+        playing = false
         try {
-            val item = MediaItem.fromUri(rtspUrl)
-            val source = RtspMediaSource.Factory()
-                .setForceUseRtpTcp(true)
-                .createMediaSource(item)
+            val factory = RtspMediaSource.Factory()
+                .setForceUseRtpTcp(true)   // RTP interleaved su TCP (niente UDP attraverso l'hotspot)
+                .setTimeoutMs(8_000)
+            // Socket aperti esplicitamente sulla rete Wi-Fi della camera.
+            val sf = socketFactory()
+            if (sf != null) factory.setSocketFactory(sf)
+            val source = factory.createMediaSource(MediaItem.fromUri(rtspUrl))
+            player.stop()
             player.setMediaSource(source)
             player.prepare()
             player.playWhenReady = true
         } catch (e: Exception) {
-            playerError = "Avvio diretta non riuscito: ${e.javaClass.simpleName}."
+            playerError = "Avvio diretta non riuscito: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(LIVE_TIMEOUT_MS)
+        if (!playing && playerError == null) {
+            player.stop()
+            playerError = "La diretta non è partita entro ${LIVE_TIMEOUT_MS / 1000} secondi ($rtspUrl). " +
+                "Controlla di essere ancora sul Wi-Fi della dashcam e tocca «Riprova»."
         }
     }
 
@@ -191,3 +209,5 @@ fun LiveScreen(
         }
     }
 }
+
+private const val LIVE_TIMEOUT_MS = 15_000L

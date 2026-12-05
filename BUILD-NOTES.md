@@ -259,3 +259,20 @@ Logica invariata (`DownloadService` in foreground, un file alla volta, `MediaSto
 
 ### Test
 `ClipGroupingTest` (mappatura suffisso/percorso, tre ottiche in una ripresa, timestamp distinti, default fronte) e `TimelineTest` (unione+raggruppamento per giorno, sezione «Senza data», deduplica). Tutti i test JVM (`:protocol-core:test`, `:app:testDebugUnitTest`) passano. Nessun segreto reale nei test o nel repository.
+
+## 0.1.8 — correzione della connessione silenziosa
+
+### Causa (riscontrata sul campo il 3/12 durante una prova)
+Nella 0.1.7 `MainViewModel.autoConnect()` iniziava con
+`if (st.pairing || st.connecting || st.hasToken) return`, e anche il `LaunchedEffect` di `ConnectingScreen` richiedeva `!state.hasToken`. `hasToken` è inizializzato da `PrefsTokenStore.hasAnyToken()`, che è vero appena esiste una chiave salvata: la 0.1.6 l'aveva salvata (`saveToken`) alla connessione riuscita del 2/12. Risultato dopo l'aggiornamento: né l'avvio automatico né «Riprova a collegarti» (`connectWithLocalNetworkCheck()` → `autoConnect()`) avviavano `connectImported()`, e non veniva impostato nessun errore. Inoltre `closeImport()` mandava alla Home se `hasToken`, quindi «Indietro»/salvataggio portava a una Home scollegata (`cameraHost` nullo → Live in caricamento infinito, Video vuoto). Nella 0.1.6 non succedeva perché il pulsante «Collega (chiave importata)» chiamava `connectImported()` direttamente, senza quel controllo.
+
+### Correzioni
+- Tolto il controllo su `hasToken` da `autoConnect()` e dalla schermata; nuovo stato `connected` (vero solo dopo SecretKeyConfirm + register ok), usato da `goHome()`/`closeImport()`.
+- `connectImported()` imposta `pairing/connecting` in modo sincrono (niente doppie partenze), controlla subito il permesso di rete locale (SDK ≥ 37), fasi numerate, watchdog di 75 s che annulla il tentativo e mostra la fase in cui si è fermato.
+- `ConnectingScreen`: `LaunchedEffect(state.autoConnectTried)` (si riarma dopo il salvataggio dell'abbinamento o al ritorno in primo piano), diagnostica sempre visibile con «Copia diagnostica», contatore secondi.
+- `onResume` → `onForeground()`: riarma il tentativo solo se l'ultimo era fallito e il permesso c'è (niente cicli con la finestra del permesso).
+- Live: `RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8000).setSocketFactory(<rete della camera>)`, timeout di 15 s con messaggio, errore se manca l'host.
+- Rimossa `openExistingSession()` (portava alla Home senza connessione; non più usata).
+
+### Limiti
+Non provato con la dashcam (nessun accesso fisico). La logica di navigazione è nel ViewModel Android, non coperta da test JVM; i test esistenti (69) passano.

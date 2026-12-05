@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.8
+
+- **Corretto**: «Riprova a collegarti» non faceva nulla. Causa: nella 0.1.7 il collegamento automatico e il pulsante si fermavano in silenzio se sul telefono c'era già una chiave di sessione salvata (sempre vero dopo aver usato la 0.1.6). Ora ogni tentativo rifà SecretKeyConfirm, a prescindere dal vecchio token.
+- La Home si apre solo dopo una connessione riuscita (SecretKeyConfirm ok). «Indietro» dall'importazione non porta più a una Home scollegata.
+- Dopo «Salva abbinamento» parte subito la connessione.
+- Schermata di connessione con avanzamento passo-passo (1/4 Wi-Fi, 2/4 dashcam sulla rete, 3/4 scambio chiavi, 4/4 registrazione), errore chiaro in italiano, diagnostica visibile e pulsante «Copia diagnostica». Timeout complessivo di 75 s: un tentativo non resta mai appeso.
+- Se il permesso «Dispositivi nelle vicinanze» è negato, lo dice esplicitamente invece di andare in timeout.
+- Al ritorno in primo piano, se l'ultimo tentativo era fallito, riprova da solo.
+- Live: socket RTSP aperti esplicitamente sulla rete Wi-Fi della camera (socketFactory) con RTP su TCP; se la diretta non parte entro 15 s compare un messaggio con «Riprova». Errori del lettore mostrati a schermo.
+
 ## 0.1.7
 
 - UI ridisegnata. All'avvio l'app prova a collegarsi da sola se c'è un abbinamento importato: schermata «Connessione alla dashcam…» pulita, richiesta anticipata del permesso «Dispositivi nelle vicinanze» (rete locale) con una riga di spiegazione, e in caso di errore messaggi chiari in italiano con un pulsante «Riprova». Senza abbinamento porta direttamente a «Importa abbinamento».
