@@ -299,3 +299,22 @@ Connessione OK (SecretKeyConfirm, Home). Live: `ERROR_CODE_IO_UNSPECIFIED` quasi
 
 ### Da verificare sul campo
 Che la causa sia davvero la modalità album; quale trasporto funziona; il codec nell'SDP.
+
+## 0.1.10 — file di interno/retro, riproduzione in streaming, file già scaricati
+
+### Elenco per ottica (jadx)
+- `ui/presenter/impl/k3.j()`: `l()` = `supportMultiCam()` (default `DashCam` false; la Mai5400 non lo sovrascrive) → ramo `getfilelist.cgi`. Con `supportRearCamera && supportInsideCamera` (Mai5400 righe 249, 289):
+  Tutti 10/15/11 · Normali 4/18/8 · Eventi 1/16/6 · Parcheggio 2/17/7 · Time-lapse 5/19/9 · Foto 3/21/14. Schede in `BrowserActivity.l3()`: 0 frontale, 1 interna, 2 posteriore → ordine fronte/interno/retro (sicuro per l'ordine delle schede; i numeri dei tipi vengono dal codice, non da una cattura).
+- `interactor/hisicardvapi/r.H(type, start, count, plugin)` → `constants/c.z()` → `getfilelist.cgi?-start=&-end=&-type=`, pagine da 100, start iniziale 1 (`J()` → `H(str, 1, 1, null)`).
+- `HisiFileNode`: `cabin`/`rear` = "1" se esistono. `constants/c.B2()`: path `Front`→`Cabin`, nome `F.MP4`→`C.MP4`. `c.x2(node, supportInsideCamera)`: `Front`→`Rear` e `F.MP4`→`R.MP4` se c'è la camera interna, altrimenti `Back`/`B.MP4`. Prefisso `http://<host>/` (`t2()`).
+- La nostra libreria chiedeva `-type=0..3` (categorie generiche): la T800E risponde con i file frontali → si vedeva solo il fronte.
+
+Implementazione: `net/T800EListing.kt` (tabella, derivazione, URL) e `net/T800EFileLister.kt` (paginazione, fallback start=0, log per tipo). `refreshFiles` unisce: tipi per ottica + derivati + tipi libreria + `client.listFiles`.
+
+### Riproduzione
+- Ufficiale: `constants/c.I2()` / `c.F2()` → `http://<host>/<path>/<name>` (a volte la copia ridotta `/.s_Front/`), riprodotto da IJK in HTTP. Album attivo durante la consultazione (`setaccessalbum -enable=0`), chiuso uscendo (`k3.onBackPressed` → `c0.j()`).
+- 0.1.10: `PlaybackScreen` con media3 ExoPlayer + `DefaultHttpDataSource` (progressive, Range/seek). Prima prova i candidati URL con una GET Range 0-63 e sceglie il primo 200/206 non HTML. Se il file è già in MediaStore (`LocalMedia.find`, per nome, anche «nome (1)») riproduce quello locale.
+- Album: Video lo attiva; uscendo da Video verso Home viene chiuso se non si sta scaricando; Live lo chiude (`prepareLive`). Dal Player si torna a Video, quindi l'album resta attivo.
+
+### Non verificato senza la dashcam
+Numeri dei tipi sulla T800E reale; formato dei nomi (suffisso F/C/R); streaming HTTP e seek; ricerca MediaStore dei file scaricati.

@@ -28,6 +28,12 @@ import it.liberafvg.dashcam70mai.net.Mai70LiveStream
 import com.github.trunone.mai70protocol.models.Authority
 import it.liberafvg.dashcam70mai.util.WifiDiagnostic
 import it.liberafvg.dashcam70mai.util.ErrorChain
+import it.liberafvg.dashcam70mai.util.FilePresentation
+import it.liberafvg.dashcam70mai.util.ClipGrouping
+import it.liberafvg.dashcam70mai.util.CameraAngle
+import it.liberafvg.dashcam70mai.net.T800EFileLister
+import it.liberafvg.dashcam70mai.net.T800EListing
+import it.liberafvg.dashcam70mai.download.LocalMedia
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class Screen { Connecting, Import, Home, Live, Video, Settings }
+enum class Screen { Connecting, Import, Home, Live, Video, Settings, Player }
 
 enum class VideoMode { FOLDERS, TIMELINE }
 
@@ -76,7 +82,12 @@ data class UiState(
     val livePreparing: Boolean = false,
     /** Log della diretta: tentativi del lettore con cause, sonda RTSP. */
     val liveLog: String = "",
-    val liveProbing: Boolean = false
+    val liveProbing: Boolean = false,
+    val playerEntry: FileEntry? = null,
+    val playerLocalUri: String? = null,
+    val playerRemoteUrl: String? = null,
+    val playerError: String? = null,
+    val playerPreparing: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -461,12 +472,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val counts = runCatching { client.getFileCounts() }.getOrDefault(emptyMap())
                 val grouped = linkedMapOf<Category, List<FileEntry>>()
                 val categories = orderedCategories()
+                // 0.1.10: elenco per ottica con i tipi della T800E (fronte/interno/retro).
+                runCatching { client.setAlbumMode(enable = true) }
+                val lister = T800EFileLister(
+                    exchange = { url, ms -> app.transport.exchange(url, ms) },
+                    log = { noteLive("elenco: $it") }
+                )
+                noteLive("— Elenco file (tutte le ottiche) —")
+                val listedAll = runCatching { lister.listAll(client.getAuthority()) }
+                    .onFailure { noteLive("elenco per ottica fallito: " + it.javaClass.simpleName + ": " + it.message) }
+                    .getOrNull()
                 for (category in categories) {
-                    val listed = client.listFiles(category)
-                    if (listed.isNotEmpty()) {
-                        grouped[category] = listed.sortedByDescending { it.name }
+                    val merged = LinkedHashMap<String, FileEntry>()
+                    listedAll?.byCategory?.get(category)?.forEach { merged.putIfAbsent(it.path.trim('/') + "/" + it.name, it) }
+                    // elenco della libreria (tipi 0..3/5), unito per sicurezza
+                    runCatching { client.listFiles(category) }.getOrDefault(emptyList())
+                        .forEach { merged.putIfAbsent(it.path.trim('/') + "/" + it.name, it) }
+                    if (merged.isNotEmpty()) {
+                        grouped[category] = merged.values.sortedByDescending { it.name }
                     }
                 }
+                noteLive("elenco unito: " + grouped.entries.joinToString(", ") { (c, l) ->
+                    FilePresentation.categoryLabel(c) + " " + l.size + " (fronte " +
+                        l.count { ClipGrouping.cameraOf(it.name, it.path).let { a -> a == null || a == CameraAngle.FRONT } } +
+                        ", interno " + l.count { ClipGrouping.cameraOf(it.name, it.path) == CameraAngle.INSIDE } +
+                        ", retro " + l.count { ClipGrouping.cameraOf(it.name, it.path) == CameraAngle.REAR } + ")"
+                })
                 val selected = when {
                     grouped.containsKey(_state.value.selectedCategory) -> _state.value.selectedCategory
                     grouped.isNotEmpty() -> grouped.keys.first()
@@ -696,6 +727,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (download.value is DownloadUiState.Running) return
         val client = app.client ?: return
         viewModelScope.launch { runCatching { client.setAlbumMode(enable = false) } }
+    }
+
+    // ---- Riproduzione (streaming o file già scaricato) ----------------
+
+    /** URL remoto risolto per nome file (riusato per lo scaricamento). */
+    private val resolvedUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun resolvedUrl(name: String): String? = resolvedUrls[name]
+
+    fun play(entry: FileEntry) {
+        _state.update {
+            it.copy(screen = Screen.Player, playerEntry = entry, playerLocalUri = null, playerRemoteUrl = null,
+                playerError = null, playerPreparing = true, notice = null, error = null)
+        }
+        viewModelScope.launch {
+            val local = runCatching { LocalMedia.find(app, entry.name) }.getOrNull()
+            if (local != null) {
+                noteLive("riproduzione locale: ${entry.name}")
+                _state.update { it.copy(playerLocalUri = local.toString(), playerPreparing = false) }
+                return@launch
+            }
+            try {
+                val client = app.client ?: app.newClient()
+                runCatching { client.setAlbumMode(enable = true) }
+                val host = client.getAuthority().host
+                val candidates = T800EListing.urlCandidates(
+                    host, entry,
+                    runCatching { client.getFileUrlCandidates(entry.category.categoryName, entry.name, entry.path) }.getOrDefault(emptyList())
+                )
+                noteLive("— Riproduzione in streaming: ${entry.name} —")
+                var chosen: String? = null
+                for (url in candidates) {
+                    val r = probeUrl(url)
+                    noteLive("  HEAD/GET $url → $r")
+                    if (r.startsWith("OK")) { chosen = url; break }
+                }
+                if (chosen == null) {
+                    _state.update { it.copy(playerPreparing = false, playerError = "Non riesco ad aprire ${entry.name} in streaming. Puoi scaricarlo.") }
+                } else {
+                    resolvedUrls[entry.name] = chosen
+                    _state.update { it.copy(playerRemoteUrl = chosen, playerPreparing = false) }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(playerPreparing = false, playerError = "Riproduzione non riuscita: ${e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    fun closePlayer() {
+        _state.update { it.copy(screen = Screen.Video, playerEntry = null, playerLocalUri = null, playerRemoteUrl = null, playerError = null) }
+    }
+
+    fun playerFailed(message: String) {
+        noteLive("lettore: $message")
+        _state.update { it.copy(playerError = "Riproduzione non riuscita. $message") }
+    }
+
+    fun localUriOf(name: String): String? = runCatching { LocalMedia.find(app, name)?.toString() }.getOrNull()
+
+    /** Controlla che l'URL risponda 200/206 con dati non HTML. */
+    private suspend fun probeUrl(url: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val sf = app.cameraNetwork.network()?.socketFactory
+            val conn = (if (sf != null) java.net.URL(url).openConnection(java.net.Proxy.NO_PROXY) else java.net.URL(url).openConnection()) as java.net.HttpURLConnection
+            if (sf != null) { /* process già vincolato al Wi-Fi della camera */ }
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 8_000
+            conn.setRequestProperty("Range", "bytes=0-63")
+            val code = conn.responseCode
+            val type = conn.contentType ?: ""
+            val len = conn.contentLengthLong
+            conn.disconnect()
+            if ((code == 200 || code == 206) && !type.contains("html", true) && !type.contains("json", true)) "OK $code $type len=$len"
+            else "HTTP $code $type"
+        } catch (e: Exception) {
+            e.javaClass.simpleName + ": " + (e.message ?: "")
+        }
     }
 
     fun goSettings() {

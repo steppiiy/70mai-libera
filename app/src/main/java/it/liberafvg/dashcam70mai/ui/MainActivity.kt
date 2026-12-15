@@ -129,10 +129,19 @@ class MainActivity : ComponentActivity() {
                             onSetMode = { viewModel.setVideoMode(it) },
                             onSelectCategory = viewModel::selectCategory,
                             onDownload = { maybeStartDownload(it) },
+                            onPlay = { viewModel.play(it) },
+                            isDownloaded = { viewModel.localUriOf(it) != null },
+                            downloadedTick = 0,
                             onCancelDownload = { viewModel.cancelDownload(this) },
                             onAckDownload = viewModel::ackDownload,
                             onConsumeNotice = viewModel::consumeNotice,
                             onConsumeError = viewModel::consumeError
+                        )
+                        Screen.Player -> PlaybackScreen(
+                            state = state,
+                            onBack = { viewModel.closePlayer() },
+                            onDownload = { maybeStartDownload(it) },
+                            onFailed = { viewModel.playerFailed(it) }
                         )
                         Screen.Settings -> SettingsScreen(
                             state = state,

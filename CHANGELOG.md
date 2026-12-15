@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10
+
+- Video: ora compaiono anche le riprese di interno e retro. L'app ufficiale chiede alla T800E elenchi separati per ottica (`getfilelist.cgi -type=`): Normali 4/18/8, Eventi 1/16/6, Parcheggio 2/17/7, Time-lapse 5/19/9, Foto 3/21/14 (fronte/interno/retro). Prima si chiedevano solo i tipi 0–3, che restituiscono la frontale. In più, se una voce frontale indica `cabin`/`rear` = 1, vengono ricavati i file interno (`Cabin`, `C.MP4`) e retro (`Rear`, `R.MP4`) come fa l'app ufficiale. Tutti i risultati vengono uniti senza duplicati e ogni richiesta è registrata nella diagnostica.
+- Nuovo «Riproduci»: riproduce in streaming dalla dashcam (HTTP progressivo, con avanzamento nella barra) senza scaricare. È separato da «Scarica».
+- Se un video è già scaricato, «Riproduci» apre il file sul telefono e al posto di «Scarica» compare «Scaricato» (prima lo riscaricava).
+- Ogni riga di una ripresa mostra Fronte / Interno / Retro con i pulsanti «Riproduci» e «Scarica».
+- Test JVM per i tipi per ottica, i file derivati e il raggruppamento.
+
 ## 0.1.9
 
 - Live: probabile causa del fallimento trovata. Dopo la connessione l'app leggeva subito l'elenco dei file, e la libreria chiama `setaccessalbum.cgi` (modalità album) prima di ogni elenco: in quella modalità la dashcam ferma diretta e registrazione. Ora i file si leggono solo entrando in «Video»; uscendo da Video la modalità album viene chiusa; entrando in «Live» l'app manda `setaccessalbum -enable=1` (come l'app ufficiale uscendo dall'album) e registra di nuovo il telefono prima di avviare il lettore.

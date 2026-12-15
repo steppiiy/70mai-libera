@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +61,9 @@ fun VideoScreen(
     onSetMode: (VideoMode) -> Unit,
     onSelectCategory: (Category) -> Unit,
     onDownload: (FileEntry) -> Unit,
+    onPlay: (FileEntry) -> Unit,
+    isDownloaded: (String) -> Boolean,
+    downloadedTick: Int,
     onCancelDownload: () -> Unit,
     onAckDownload: () -> Unit,
     onConsumeNotice: () -> Unit,
@@ -107,9 +111,9 @@ fun VideoScreen(
                     CircularProgressIndicator()
                 }
             } else if (state.videoMode == VideoMode.FOLDERS) {
-                FolderView(state, onSelectCategory, onDownload, download)
+                FolderView(state, onSelectCategory, onDownload, onPlay, isDownloaded, downloadedTick, download)
             } else {
-                TimelineView(state, onDownload, download)
+                TimelineView(state, onDownload, onPlay, isDownloaded, downloadedTick, download)
             }
         }
     }
@@ -121,6 +125,9 @@ private fun FolderView(
     state: UiState,
     onSelectCategory: (Category) -> Unit,
     onDownload: (FileEntry) -> Unit,
+    onPlay: (FileEntry) -> Unit,
+    isDownloaded: (String) -> Boolean,
+    downloadedTick: Int,
     download: DownloadUiState
 ) {
     val categories = if (state.recordings.isNotEmpty()) {
@@ -156,7 +163,7 @@ private fun FolderView(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(recordings) { rec -> RecordingCard(rec, onDownload, download) }
+                items(recordings) { rec -> RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download) }
             }
         }
     }
@@ -167,6 +174,9 @@ private fun FolderView(
 private fun TimelineView(
     state: UiState,
     onDownload: (FileEntry) -> Unit,
+    onPlay: (FileEntry) -> Unit,
+    isDownloaded: (String) -> Boolean,
+    downloadedTick: Int,
     download: DownloadUiState
 ) {
     if (state.timeline.isEmpty()) {
@@ -205,17 +215,19 @@ private fun TimelineView(
                 }
             }
             items(day.clips, key = { it.category.name + "-" + it.key }) { rec ->
-                RecordingCard(rec, onDownload, download, showCategory = true)
+                RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download, showCategory = true)
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordingCard(
     rec: Recording,
     onDownload: (FileEntry) -> Unit,
+    onPlay: (FileEntry) -> Unit,
+    isDownloaded: (String) -> Boolean,
+    downloadedTick: Int,
     download: DownloadUiState,
     showCategory: Boolean = false
 ) {
@@ -238,16 +250,29 @@ private fun RecordingCard(
                 Text(sub, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
             }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CameraAngle.displayOrder.forEach { angle ->
-                    val entry = rec.files[angle] ?: return@forEach
-                    val isDownloading = running == entry.name
-                    AssistChip(
-                        onClick = { if (!isDownloading) onDownload(entry) },
-                        enabled = !isDownloading,
-                        label = { Text(if (isDownloading) "${angle.label}…" else angle.label) }
+            Spacer(Modifier.height(4.dp))
+            CameraAngle.displayOrder.forEach { angle ->
+                val entry = rec.files[angle] ?: return@forEach
+                val isDownloading = running == entry.name
+                val local = remember(entry.name, downloadedTick, download) { isDownloaded(entry.name) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        angle.label + if (local) " ✓" else "",
+                        modifier = Modifier.weight(1f),
+                        fontWeight = FontWeight.SemiBold
                     )
+                    TextButton(onClick = { onPlay(entry) }) { Text("Riproduci") }
+                    if (local) {
+                        Text("Scaricato", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        TextButton(onClick = { onDownload(entry) }, enabled = !isDownloading) {
+                            Text(if (isDownloading) "Scarico…" else "Scarica")
+                        }
+                    }
                 }
             }
         }
