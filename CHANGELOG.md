@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.11
+
+- **Indietro**: il gesto/tasto «Indietro» di sistema ora torna alla schermata precedente invece di chiudere l'app. Riproduzione → Video; Video, Live, Impostazioni → Home; Importazione → schermata da cui è stata aperta (Impostazioni o Connessione). Solo dalla Home (o dalla Connessione) «Indietro» esce dall'app.
+- Riproduzione e Live: la freccia in alto a sinistra finiva sotto la barra di stato (edge-to-edge), quindi i tocchi non la raggiungevano. Ora l'intestazione rispetta la barra di stato, la freccia ha un'area di tocco di 48 dp e il nome del file è su una riga con puntini, senza sovrapporsi alla freccia. Anche Connessione e Importazione rispettano la barra di stato.
+- Tornando indietro dalla riproduzione il lettore viene rilasciato; tornando da Video alla Home la modalità album viene chiusa, salvo download in corso.
+- Notifica di download: ora riapre l'app esistente (singleTop) e ha un'azione «Annulla» / «Annulla coda».
+- **Selezione multipla**: nella schermata Video (sia Cartelle sia Timeline) c'è «Seleziona». In modalità selezione compaiono le caselle; i file già scaricati sono disattivati e segnati «Scaricato». «Seleziona tutti» / «Deseleziona tutti» vale per la vista o cartella corrente ed esclude i file già scaricati. In basso «Annulla» e «Scarica (N)». «Indietro» di sistema e la ✕ in alto escono prima dalla selezione.
+- **Coda di download**: i file selezionati vengono scaricati uno dopo l'altro. Avanzamento «Download 2/5: nome…» nell'app e nella notifica; «Annulla coda» ferma il file corrente e quelli rimasti. I file già scaricati vengono saltati, ogni file completato diventa subito «Scaricato» e la modalità album resta attiva finché la coda è in corso.
+- Nuovi test JVM per la navigazione indietro e per selezione/coda.
+
 ## 0.1.10
 
 - Video: ora compaiono anche le riprese di interno e retro. L'app ufficiale chiede alla T800E elenchi separati per ottica (`getfilelist.cgi -type=`): Normali 4/18/8, Eventi 1/16/6, Parcheggio 2/17/7, Time-lapse 5/19/9, Foto 3/21/14 (fronte/interno/retro). Prima si chiedevano solo i tipi 0–3, che restituiscono la frontale. In più, se una voce frontale indica `cabin`/`rear` = 1, vengono ricavati i file interno (`Cabin`, `C.MP4`) e retro (`Rear`, `R.MP4`) come fa l'app ufficiale. Tutti i risultati vengono uniti senza duplicati e ogni richiesta è registrata nella diagnostica.

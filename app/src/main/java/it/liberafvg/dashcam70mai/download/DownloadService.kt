@@ -18,6 +18,7 @@ import com.github.trunone.mai70protocol.models.FileEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,9 +53,74 @@ class DownloadService : Service() {
             size = size,
             category = Category.fromType(type)
         )
+        val names = intent.getStringArrayExtra(EXTRA_BATCH_NAMES)
+        val batch = if (names != null && names.size > 1) {
+            val paths = intent.getStringArrayExtra(EXTRA_BATCH_PATHS) ?: arrayOfNulls<String>(names.size)
+            val sizes = intent.getLongArrayExtra(EXTRA_BATCH_SIZES) ?: LongArray(names.size)
+            val cats = intent.getIntArrayExtra(EXTRA_BATCH_CATS) ?: IntArray(names.size)
+            names.indices.map { i -> FileEntry(paths[i] ?: "", names[i], sizes[i], Category.fromType(cats[i])) }
+        } else listOf(entry)
         startInForeground(name, progress = 0)
-        job = scope.launch { download(entry) }
+        job?.cancel()
+        job = scope.launch { if (batch.size > 1) downloadBatch(batch) else download(entry) }
         return START_NOT_STICKY
+    }
+
+    /** Coda sequenziale: un file alla volta, nell'ordine scelto. */
+    private suspend fun downloadBatch(entries: List<FileEntry>) {
+        val app = application as DashcamApp
+        val client = app.client ?: app.newClient()
+        var ok = 0
+        val failed = mutableListOf<String>()
+        var folder = ""
+        acquireWakeLock()
+        try {
+            for ((i, entry) in entries.withIndex()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val index = i + 1
+                var target: DownloadTarget? = null
+                try {
+                    _state.value = DownloadUiState.Running(entry.name, 0, entry.size, index, entries.size)
+                    startInForeground("Download $index/${entries.size}: ${entry.name}", 0)
+                    target = MediaStoreWriter.createTarget(this, entry)
+                    client.openFile(entry).use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var copied = 0L
+                        val total = entry.size.coerceAtLeast(0L)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            target.stream.write(buffer, 0, read)
+                            copied += read
+                            val percent = if (total > 0L) ((copied * 100L) / total).toInt().coerceIn(0, 99) else 0
+                            _state.value = DownloadUiState.Running(entry.name, copied, total, index, entries.size)
+                            startInForeground("Download $index/${entries.size}: ${entry.name}", percent)
+                        }
+                        target.stream.flush()
+                    }
+                    target.stream.close()
+                    MediaStoreWriter.finalize(this, target, success = true)
+                    ok++
+                    folder = MediaStoreWriter.folderLabel(entry)
+                    _batchDone.value = _batchDone.value + entry.name
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    runCatching { target?.stream?.close() }
+                    target?.let { MediaStoreWriter.finalize(this, it, success = false) }
+                    throw c
+                } catch (e: Exception) {
+                    runCatching { target?.stream?.close() }
+                    target?.let { MediaStoreWriter.finalize(this, it, success = false) }
+                    failed += entry.name
+                }
+            }
+            _state.value = DownloadUiState.BatchDone(ok, failed.toList(), entries.size, folder)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            _state.value = DownloadUiState.BatchDone(ok, failed.toList(), entries.size, folder, cancelled = true)
+        } finally {
+            releaseWakeLock()
+            stopSelf()
+        }
     }
 
     private suspend fun download(entry: FileEntry) {
@@ -107,6 +173,16 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(100, progress, progress <= 0)
+            .setContentIntent(openAppIntent())
+            .addAction(
+                0,
+                if (name.startsWith("Download ")) "Annulla coda" else "Annulla",
+                android.app.PendingIntent.getService(
+                    this, 1,
+                    Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
             ServiceCompat.startForeground(
@@ -118,6 +194,17 @@ class DownloadService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    /** Riapre l'app esistente (singleTop) senza crearne una nuova né cambiarne la schermata. */
+    private fun openAppIntent(): android.app.PendingIntent {
+        val intent = Intent(this, it.liberafvg.dashcam70mai.ui.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return android.app.PendingIntent.getActivity(
+            this, 0, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun acquireWakeLock() {
@@ -150,6 +237,10 @@ class DownloadService : Service() {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_SIZE = "size"
         private const val EXTRA_CATEGORY = "category"
+        private const val EXTRA_BATCH_NAMES = "batch_names"
+        private const val EXTRA_BATCH_PATHS = "batch_paths"
+        private const val EXTRA_BATCH_SIZES = "batch_sizes"
+        private const val EXTRA_BATCH_CATS = "batch_cats"
         const val ACTION_CANCEL = "it.liberafvg.dashcam70mai.DOWNLOAD_CANCEL"
 
         private val _state = MutableStateFlow<DownloadUiState>(DownloadUiState.Idle)
@@ -165,13 +256,31 @@ class DownloadService : Service() {
             context.startForegroundService(intent)
         }
 
+        private val _batchDone = MutableStateFlow<Set<String>>(emptySet())
+        /** Nomi dei file completati nella coda corrente (per aggiornare «Scaricato»). */
+        val batchDone: StateFlow<Set<String>> = _batchDone.asStateFlow()
+
+        fun startBatch(context: Context, entries: List<FileEntry>) {
+            if (entries.isEmpty()) return
+            if (entries.size == 1) { start(context, entries.first()); return }
+            _batchDone.value = emptySet()
+            val intent = Intent(context, DownloadService::class.java).apply {
+                putExtra(EXTRA_NAME, entries.first().name)
+                putExtra(EXTRA_BATCH_NAMES, entries.map { it.name }.toTypedArray())
+                putExtra(EXTRA_BATCH_PATHS, entries.map { it.path }.toTypedArray())
+                putExtra(EXTRA_BATCH_SIZES, entries.map { it.size }.toLongArray())
+                putExtra(EXTRA_BATCH_CATS, entries.map { it.category.type }.toIntArray())
+            }
+            context.startForegroundService(intent)
+        }
+
         fun cancel(context: Context) {
             context.startService(Intent(context, DownloadService::class.java).setAction(ACTION_CANCEL))
         }
 
         fun ackTerminal() {
             val current = _state.value
-            if (current is DownloadUiState.Done || current is DownloadUiState.Error) {
+            if (current is DownloadUiState.Done || current is DownloadUiState.Error || current is DownloadUiState.BatchDone) {
                 _state.value = DownloadUiState.Idle
             }
         }
@@ -180,7 +289,21 @@ class DownloadService : Service() {
 
 sealed class DownloadUiState {
     data object Idle : DownloadUiState()
-    data class Running(val name: String, val copied: Long, val total: Long) : DownloadUiState()
+    data class Running(
+        val name: String,
+        val copied: Long,
+        val total: Long,
+        /** Posizione nella coda (1..queueTotal); 1/1 per un download singolo. */
+        val queueIndex: Int = 1,
+        val queueTotal: Int = 1
+    ) : DownloadUiState()
+    data class BatchDone(
+        val ok: Int,
+        val failed: List<String>,
+        val total: Int,
+        val folder: String,
+        val cancelled: Boolean = false
+    ) : DownloadUiState()
     data class Done(val name: String, val folder: String) : DownloadUiState()
     data class Error(val name: String, val message: String) : DownloadUiState()
 }

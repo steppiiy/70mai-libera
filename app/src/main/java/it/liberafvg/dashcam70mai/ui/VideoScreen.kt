@@ -33,6 +33,14 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import it.liberafvg.dashcam70mai.download.SelectionLogic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,23 +75,73 @@ fun VideoScreen(
     onCancelDownload: () -> Unit,
     onAckDownload: () -> Unit,
     onConsumeNotice: () -> Unit,
-    onConsumeError: () -> Unit
+    onConsumeError: () -> Unit,
+    onEnterSelection: () -> Unit = {},
+    onExitSelection: () -> Unit = {},
+    onToggleSelected: (FileEntry) -> Unit = {},
+    onToggleSelectAll: () -> Unit = {},
+    onDownloadSelected: () -> Unit = {}
 ) {
+    val selectableKeys = remember(state.videoMode, state.selectedCategory, state.recordings, state.timeline, downloadedTick, download) {
+        val entries = if (state.videoMode == VideoMode.TIMELINE) {
+            state.timeline.flatMap { day -> day.clips.flatMap { rec -> rec.cameras.mapNotNull { rec.files[it] } } }
+        } else {
+            state.recordings[state.selectedCategory].orEmpty().flatMap { rec -> rec.cameras.mapNotNull { rec.files[it] } }
+        }
+        SelectionLogic.selectable(entries, isDownloaded).map { SelectionLogic.key(it) }.toSet()
+    }
+    val allSelected = selectableKeys.isNotEmpty() && state.selected.containsAll(selectableKeys)
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Video") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+            if (state.selectionMode) {
+                TopAppBar(
+                    title = { Text("${state.selected.size} selezionati", maxLines = 1) },
+                    navigationIcon = {
+                        IconButton(onClick = onExitSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "Esci dalla selezione")
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onToggleSelectAll) {
+                            Text(if (allSelected) "Deseleziona tutti" else "Seleziona tutti")
+                        }
                     }
-                },
-                actions = {
-                    IconButton(onClick = onRefresh, enabled = !state.loadingFiles) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Aggiorna")
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("Video") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onEnterSelection) { Text("Seleziona") }
+                        IconButton(onClick = onRefresh, enabled = !state.loadingFiles) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Aggiorna")
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            if (state.selectionMode) {
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = onExitSelection, modifier = Modifier.weight(1f)) { Text("Annulla") }
+                        Button(
+                            onClick = onDownloadSelected,
+                            enabled = state.selected.isNotEmpty() && download !is DownloadUiState.Running,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Scarica (${state.selected.size})") }
                     }
                 }
-            )
+            }
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -111,9 +169,9 @@ fun VideoScreen(
                     CircularProgressIndicator()
                 }
             } else if (state.videoMode == VideoMode.FOLDERS) {
-                FolderView(state, onSelectCategory, onDownload, onPlay, isDownloaded, downloadedTick, download)
+                FolderView(state, onSelectCategory, onDownload, onPlay, isDownloaded, downloadedTick, download, onToggleSelected)
             } else {
-                TimelineView(state, onDownload, onPlay, isDownloaded, downloadedTick, download)
+                TimelineView(state, onDownload, onPlay, isDownloaded, downloadedTick, download, onToggleSelected)
             }
         }
     }
@@ -129,7 +187,8 @@ private fun FolderView(
     isDownloaded: (String) -> Boolean,
     downloadedTick: Int,
     download: DownloadUiState
-) {
+,
+    onToggleSelected: (FileEntry) -> Unit) {
     val categories = if (state.recordings.isNotEmpty()) {
         state.recordings.keys.toList()
     } else {
@@ -163,7 +222,7 @@ private fun FolderView(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(recordings) { rec -> RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download) }
+                items(recordings) { rec -> RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download, selectionMode = state.selectionMode, selected = state.selected, onToggleSelected = onToggleSelected) }
             }
         }
     }
@@ -178,7 +237,8 @@ private fun TimelineView(
     isDownloaded: (String) -> Boolean,
     downloadedTick: Int,
     download: DownloadUiState
-) {
+,
+    onToggleSelected: (FileEntry) -> Unit) {
     if (state.timeline.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("Nessuna registrazione da mostrare nella Timeline.")
@@ -215,7 +275,7 @@ private fun TimelineView(
                 }
             }
             items(day.clips, key = { it.category.name + "-" + it.key }) { rec ->
-                RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download, showCategory = true)
+                RecordingCard(rec, onDownload, onPlay, isDownloaded, downloadedTick, download, showCategory = true, selectionMode = state.selectionMode, selected = state.selected, onToggleSelected = onToggleSelected)
             }
         }
     }
@@ -229,7 +289,10 @@ private fun RecordingCard(
     isDownloaded: (String) -> Boolean,
     downloadedTick: Int,
     download: DownloadUiState,
-    showCategory: Boolean = false
+    showCategory: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Set<String> = emptySet(),
+    onToggleSelected: (FileEntry) -> Unit = {}
 ) {
     val running = (download as? DownloadUiState.Running)?.name
     Card(
@@ -256,19 +319,28 @@ private fun RecordingCard(
                 val isDownloading = running == entry.name
                 val local = remember(entry.name, downloadedTick, download) { isDownloaded(entry.name) }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (selectionMode && !local) Modifier.clickable { onToggleSelected(entry) } else Modifier
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (selectionMode) {
+                        Checkbox(
+                            checked = SelectionLogic.key(entry) in selected,
+                            onCheckedChange = { onToggleSelected(entry) },
+                            enabled = !local
+                        )
+                    }
                     Text(
                         angle.label + if (local) " ✓" else "",
                         modifier = Modifier.weight(1f),
                         fontWeight = FontWeight.SemiBold
                     )
-                    TextButton(onClick = { onPlay(entry) }) { Text("Riproduci") }
+                    if (!selectionMode) TextButton(onClick = { onPlay(entry) }) { Text("Riproduci") }
                     if (local) {
                         Text("Scaricato", style = MaterialTheme.typography.bodySmall)
-                    } else {
+                    } else if (!selectionMode) {
                         TextButton(onClick = { onDownload(entry) }, enabled = !isDownloading) {
                             Text(if (isDownloading) "Scarico…" else "Scarica")
                         }
@@ -290,7 +362,11 @@ private fun DownloadStatus(
         is DownloadUiState.Running -> {
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("Scarico ${download.name}…", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (download.queueTotal > 1) "Download ${download.queueIndex}/${download.queueTotal}: ${download.name}…"
+                        else "Scarico ${download.name}…",
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Spacer(Modifier.height(8.dp))
                     if (download.total > 0) {
                         LinearProgressIndicator(
@@ -308,7 +384,7 @@ private fun DownloadStatus(
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall
                         )
-                        TextButton(onClick = onCancel) { Text("Annulla") }
+                        TextButton(onClick = onCancel) { Text(if (download.queueTotal > 1) "Annulla coda" else "Annulla") }
                     }
                 }
             }
@@ -319,6 +395,22 @@ private fun DownloadStatus(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Salvato ${download.name} in ${download.folder}", modifier = Modifier.weight(1f))
+                TextButton(onClick = onAck) { Text("OK") }
+            }
+        }
+        is DownloadUiState.BatchDone -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val msg = buildString {
+                    append(if (download.cancelled) "Coda annullata: " else "")
+                    append("Scaricati ${download.ok} di ${download.total}")
+                    if (download.folder.isNotBlank()) append(" in ${download.folder}")
+                    if (download.failed.isNotEmpty()) append(". Non riusciti: ${download.failed.size}")
+                }
+                Text(msg, modifier = Modifier.weight(1f),
+                    color = if (download.failed.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground)
                 TextButton(onClick = onAck) { Text("OK") }
             }
         }

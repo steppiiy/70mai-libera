@@ -34,6 +34,7 @@ import it.liberafvg.dashcam70mai.util.CameraAngle
 import it.liberafvg.dashcam70mai.net.T800EFileLister
 import it.liberafvg.dashcam70mai.net.T800EListing
 import it.liberafvg.dashcam70mai.download.LocalMedia
+import it.liberafvg.dashcam70mai.download.SelectionLogic
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +88,11 @@ data class UiState(
     val playerLocalUri: String? = null,
     val playerRemoteUrl: String? = null,
     val playerError: String? = null,
-    val playerPreparing: Boolean = false
+    val playerPreparing: Boolean = false,
+    val selectionMode: Boolean = false,
+    val selected: Set<String> = emptySet(),
+    /** Cambia quando un download finisce, per ricontrollare i file locali. */
+    val downloadedTick: Int = 0
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -103,6 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
     val download: StateFlow<DownloadUiState> = DownloadService.state
+    val batchDone: StateFlow<Set<String>> = DownloadService.batchDone
 
     private var countdownJob: Job? = null
     private var diagnosticsJob: Job? = null
@@ -177,8 +183,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Import "Importa abbinamento" ---------------------------------
 
+    /** Schermata da cui si è aperta l'importazione (per «Indietro»). */
+    private var importReturn: Screen? = null
+
     fun goToImport() {
+        importReturn = _state.value.screen.takeIf { it != Screen.Import }
         _state.update { it.copy(screen = Screen.Import, importError = null, importNotice = null) }
+    }
+
+    /** «Indietro» di sistema. Ritorna false se la schermata è radice (l'app si chiude). */
+    fun onSystemBack(): Boolean {
+        val st = _state.value
+        if (st.screen == Screen.Video && st.selectionMode) {
+            exitSelection()
+            return true
+        }
+        val target = BackNavigation.target(st.screen, importReturn, st.connected) ?: return false
+        when (st.screen) {
+            Screen.Player -> closePlayer()
+            Screen.Import -> closeImport()
+            else -> if (target == Screen.Home) goHome() else _state.update { it.copy(screen = target, error = null, notice = null) }
+        }
+        return true
     }
 
     fun saveImport(pairing: ImportedPairing) {
@@ -634,9 +660,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Chiude la schermata di importazione tornando dove ha senso. */
     fun closeImport() {
+        val back = importReturn
+        importReturn = null
         _state.update {
             it.copy(
-                screen = if (it.hasImport) Screen.Connecting else Screen.Import,
+                screen = when {
+                    back == Screen.Settings -> Screen.Settings
+                    back == Screen.Connecting -> Screen.Connecting
+                    it.hasImport -> Screen.Connecting
+                    else -> Screen.Import
+                },
                 importError = null,
                 importNotice = null
             )
@@ -773,6 +806,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(playerPreparing = false, playerError = "Riproduzione non riuscita: ${e.javaClass.simpleName}") }
             }
         }
+    }
+
+    // ---- Selezione multipla e coda di download -------------------------
+
+    /** File della vista corrente (cartella selezionata o tutta la Timeline), nell'ordine mostrato. */
+    fun currentViewEntries(): List<FileEntry> {
+        val st = _state.value
+        return if (st.videoMode == VideoMode.TIMELINE) {
+            st.timeline.flatMap { day -> day.clips.flatMap { rec -> rec.cameras.mapNotNull { rec.files[it] } } }
+        } else {
+            st.recordings[st.selectedCategory].orEmpty().flatMap { rec -> rec.cameras.mapNotNull { rec.files[it] } }
+        }
+    }
+
+    private fun isLocal(name: String) = localUriOf(name) != null
+
+    fun enterSelection() {
+        _state.update { it.copy(selectionMode = true, selected = emptySet()) }
+    }
+
+    fun exitSelection() {
+        _state.update { it.copy(selectionMode = false, selected = emptySet()) }
+    }
+
+    fun toggleSelected(entry: FileEntry) {
+        if (isLocal(entry.name)) return
+        _state.update { it.copy(selected = SelectionLogic.toggle(it.selected, entry)) }
+    }
+
+    fun toggleSelectAll() {
+        val entries = currentViewEntries()
+        _state.update { it.copy(selected = SelectionLogic.toggleAll(it.selected, entries, ::isLocal)) }
+    }
+
+    fun downloadSelected(context: Context) {
+        val st = _state.value
+        if (download.value is DownloadUiState.Running) {
+            _state.update { it.copy(notice = "C'è già un download in corso.") }
+            return
+        }
+        val queue = SelectionLogic.queue(st.selected, currentViewEntries(), ::isLocal)
+        if (queue.isEmpty()) {
+            _state.update { it.copy(notice = "Nessun file da scaricare.") }
+            return
+        }
+        DownloadService.startBatch(context.applicationContext, queue)
+        exitSelection()
+    }
+
+    fun markDownloadFinished() {
+        _state.update { it.copy(downloadedTick = it.downloadedTick + 1) }
     }
 
     fun closePlayer() {

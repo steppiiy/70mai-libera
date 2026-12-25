@@ -318,3 +318,12 @@ Implementazione: `net/T800EListing.kt` (tabella, derivazione, URL) e `net/T800EF
 
 ### Non verificato senza la dashcam
 Numeri dei tipi sulla T800E reale; formato dei nomi (suffisso F/C/R); streaming HTTP e seek; ricerca MediaStore dei file scaricati.
+
+## 0.1.11 — navigazione indietro, selezione multipla e coda di download
+
+- Causa «Indietro» di sistema: nessun `BackHandler`/`onBackPressedCallback`, quindi il sistema chiudeva l'activity. Ora `MainActivity` registra `BackHandler` → `MainViewModel.onSystemBack()`, con la tabella dei genitori in `ui/BackNavigation.kt` (ritorna null per le radici).
+- Causa freccia della riproduzione: `PlaybackScreen` (e `LiveScreen`) usavano un'intestazione `Row` senza `statusBarsPadding()`; con targetSdk 35 l'edge-to-edge è obbligatorio e la freccia finiva sotto la barra di stato. Aggiunti `statusBarsPadding()`, `IconButton` 48 dp, titolo con `weight(1f)`, `maxLines = 1`, ellissi.
+- Notifica: nessun `contentIntent`; aggiunto `PendingIntent` verso `MainActivity` (SINGLE_TOP | CLEAR_TOP) e `launchMode="singleTop"`.
+- Coda: `DownloadService.startBatch` passa gli elenchi come extra; `downloadBatch` scarica in sequenza, stato `Running(…, queueIndex, queueTotal)`, risultato `BatchDone`; `batchDone` (nomi completati) fa ricalcolare «Scaricato» nella lista. Annullamento via `ACTION_CANCEL` (pulsante in app o azione della notifica).
+- Selezione: logica pura in `download/SelectionLogic.kt`.
+- Test: `BackNavigationTest` (3), `SelectionLogicTest` (3).

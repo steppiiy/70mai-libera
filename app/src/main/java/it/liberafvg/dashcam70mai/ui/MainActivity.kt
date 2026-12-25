@@ -26,7 +26,10 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         val entry = pendingDownload
         pendingDownload = null
-        if (granted && entry != null) {
+        if (pendingBatch) {
+            pendingBatch = false
+            if (granted) maybeStartBatch()
+        } else if (granted && entry != null) {
             viewModel.startDownload(this, entry)
         }
     }
@@ -36,7 +39,10 @@ class MainActivity : ComponentActivity() {
     ) { _ ->
         val entry = pendingDownload
         pendingDownload = null
-        if (entry != null) {
+        if (pendingBatch) {
+            pendingBatch = false
+            viewModel.downloadSelected(this)
+        } else if (entry != null) {
             maybeStartDownload(entry, requestNotifications = false)
         }
     }
@@ -92,6 +98,11 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsState()
                     val download by viewModel.download.collectAsState()
+                    val batchDone by viewModel.batchDone.collectAsState()
+                    // «Indietro» di sistema: torna alla schermata precedente; esce solo dalle radici.
+                    androidx.activity.compose.BackHandler(enabled = true) {
+                        if (!viewModel.onSystemBack()) finish()
+                    }
                     when (state.screen) {
                         Screen.Connecting -> ConnectingScreen(
                             state = state,
@@ -131,7 +142,12 @@ class MainActivity : ComponentActivity() {
                             onDownload = { maybeStartDownload(it) },
                             onPlay = { viewModel.play(it) },
                             isDownloaded = { viewModel.localUriOf(it) != null },
-                            downloadedTick = 0,
+                            downloadedTick = state.downloadedTick + batchDone.size,
+                            onEnterSelection = { viewModel.enterSelection() },
+                            onExitSelection = { viewModel.exitSelection() },
+                            onToggleSelected = { viewModel.toggleSelected(it) },
+                            onToggleSelectAll = { viewModel.toggleSelectAll() },
+                            onDownloadSelected = { maybeStartBatch() },
                             onCancelDownload = { viewModel.cancelDownload(this) },
                             onAckDownload = viewModel::ackDownload,
                             onConsumeNotice = viewModel::consumeNotice,
@@ -161,6 +177,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private var pendingBatch = false
+
+    private fun maybeStartBatch() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingBatch = true
+                storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                return
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingBatch = true
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        viewModel.downloadSelected(this)
     }
 
     private fun maybeStartDownload(entry: FileEntry, requestNotifications: Boolean = true) {
