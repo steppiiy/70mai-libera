@@ -11,16 +11,14 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 
 ## Installazione e aggiornamenti con Obtainium
 
-Il repository [steppiiy/70mai-libera](https://github.com/steppiiy/70mai-libera) è **privato**. Gli APK sono pubblicati nelle [release](https://github.com/steppiiy/70mai-libera/releases), con tag `vX.Y.Z` e file `70mai-libera-X.Y.Z.apk`.
+Il repository [steppiiy/70mai-libera](https://github.com/steppiiy/70mai-libera) è **pubblico**. Non serve un account GitHub né un token. Gli APK sono pubblicati nelle [release](https://github.com/steppiiy/70mai-libera/releases), con tag `vX.Y.Z` e file `70mai-libera-X.Y.Z.apk`.
 
-1. Su GitHub apri **Settings → Developer settings → Personal access tokens**. Se usi già un token fine-grained per Utilità FVG, aggiungi `70mai-libera` ai repository accessibili a quel token. Altrimenti crea un token fine-grained limitato a questo repository, con permesso di sola lettura **Contents: Read-only** (e Metadata: Read-only). Un token classic esistente con permesso `repo` può già accedere ai repository privati.
-2. Nelle impostazioni di **Obtainium**, inserisci lo stesso token nella configurazione di GitHub. Se il token non è cambiato ma Obtainium non vede il nuovo repository, controlla che il token includa anche questo repository.
-3. In Obtainium scegli **Aggiungi app** e incolla `https://github.com/steppiiy/70mai-libera`. Aggiungi l'app e installala.
-4. Consenti a Obtainium di installare app quando Android lo richiede.
+1. In Obtainium scegli **Aggiungi app** e incolla `https://github.com/steppiiy/70mai-libera`. Aggiungi l'app e installala.
+2. Consenti a Obtainium di installare app quando Android lo richiede.
 
-Se hai già installato 70mai Libera, non disinstallarla: Obtainium riconosce l'app esistente e installa gli aggiornamenti sopra, conservando l'abbinamento salvato. L'APK è lo stesso identico file consegnato in precedenza (pacchetto `it.liberafvg.dashcam70mai.debug`).
+Se hai già installato 70mai Libera, non disinstallarla: Obtainium riconosce l'app esistente e installa gli aggiornamenti sopra, conservando l'abbinamento salvato (pacchetto `it.liberafvg.dashcam70mai.debug`).
 
-In alternativa puoi scaricare l'APK dalla pagina delle release, accedendo a GitHub, e aprirlo dal telefono.
+In alternativa puoi scaricare l'APK dalla pagina delle release e aprirlo dal telefono.
 
 ## Stato e limiti noti (0.1.11)
 
