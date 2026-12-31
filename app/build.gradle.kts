@@ -17,6 +17,23 @@ android {
         resourceConfigurations += listOf("it")
     }
 
+    // Le versioni distribuite sono build debug: devono mantenere la chiave originale.
+    signingConfigs {
+        getByName("debug") {
+            val customKeystore = System.getenv("LIBERA70_KEYSTORE")
+            if (!customKeystore.isNullOrBlank()) {
+                val keystore = file(customKeystore)
+                if (!keystore.isFile) {
+                    throw GradleException("LIBERA70_KEYSTORE non indica un file esistente: $customKeystore")
+                }
+                storeFile = keystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"

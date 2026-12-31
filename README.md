@@ -9,14 +9,29 @@ Licenza: [GNU GPL-3.0](LICENSE). Il protocollo HTTP/CGI è quello della libreria
 - Android 8 o successivo (nessun root)
 - Dashcam 70mai T800E (hotspot `70mai_T800E_xxxx`, rete 2,4 GHz, password predefinita `12345678`, indirizzo `192.168.0.1`)
 
-## Installazione (sideload)
+## Installazione e aggiornamenti con Obtainium
 
-1. Copia l'APK sul telefono (`70mai-libera-0.1.11.apk`).
-2. Aprilo con Gestione file o dal browser da cui l'hai scaricato.
-3. Se Android lo chiede, consenti l'installazione da fonti sconosciute per quell'app (file manager o browser).
-4. Installa e apri **70mai Libera**.
+Il repository [steppiiy/70mai-libera](https://github.com/steppiiy/70mai-libera) è **privato**. Gli APK sono pubblicati nelle [release](https://github.com/steppiiy/70mai-libera/releases), con tag `vX.Y.Z` e file `70mai-libera-X.Y.Z.apk`.
 
-In seguito, se il progetto verrà pubblicato su un repository, si potrà anche aggiornare con Obtainium.
+1. Su GitHub apri **Settings → Developer settings → Personal access tokens**. Se usi già un token fine-grained per Utilità FVG, aggiungi `70mai-libera` ai repository accessibili a quel token. Altrimenti crea un token fine-grained limitato a questo repository, con permesso di sola lettura **Contents: Read-only** (e Metadata: Read-only). Un token classic esistente con permesso `repo` può già accedere ai repository privati.
+2. Nelle impostazioni di **Obtainium**, inserisci lo stesso token nella configurazione di GitHub. Se il token non è cambiato ma Obtainium non vede il nuovo repository, controlla che il token includa anche questo repository.
+3. In Obtainium scegli **Aggiungi app** e incolla `https://github.com/steppiiy/70mai-libera`. Aggiungi l'app e installala.
+4. Consenti a Obtainium di installare app quando Android lo richiede.
+
+Se hai già installato 70mai Libera, non disinstallarla: Obtainium riconosce l'app esistente e installa gli aggiornamenti sopra, conservando l'abbinamento salvato. L'APK è lo stesso identico file consegnato in precedenza (pacchetto `it.liberafvg.dashcam70mai.debug`).
+
+In alternativa puoi scaricare l'APK dalla pagina delle release, accedendo a GitHub, e aprirlo dal telefono.
+
+## Stato e limiti noti (0.1.11)
+
+È un'app sperimentale, sviluppata per la 70mai T800E e provata su un telefono Android con GrapheneOS.
+
+- **Funzionanti sul telefono**: connessione tramite abbinamento importato, elenco e download dei video (confermati con la 0.1.6 e la 0.1.8).
+- **Primo abbinamento**: l'app non può fare da sola il primo abbinamento della T800E, che richiede l'app ufficiale con Bluetooth e cloud. L'app riusa un abbinamento già esistente; i dati vanno importati manualmente e non sono inclusi nel repository né nell'APK.
+- **Live**: non funzionava nella 0.1.8. Nella 0.1.9 è stata tentata una correzione, ma non risulta una verifica sul telefono.
+- **0.1.10**: gli elenchi separati per interno e retro e la riproduzione in streaming non risultano confermati sul telefono. Anche la corrispondenza dei sensori 1 e 2 nella diretta (retro/interno) è da verificare.
+- **0.1.11**: corregge la navigazione Indietro e aggiunge la selezione multipla con coda di download. Non risulta ancora provata sul telefono.
+- L'app non usa il cloud né il Bluetooth. L'accensione dell'hotspot via Bluetooth non è implementata.
 
 ## Riconnessione senza l'app ufficiale (Importa abbinamento)
 
@@ -75,18 +90,57 @@ Se i dati mobili sono accesi, lasciali pure: l'app forza il traffico sul Wi-Fi d
 
 Su GrapheneOS il permesso **Rete** deve restare attivo (Impostazioni > App > 70mai Libera > Autorizzazioni).
 
-## Compilazione
+## Compilazione su Linux
 
-Serve JDK 17 e Android SDK. Sul computer di sviluppo usato per questa versione:
+Servono **JDK 17**, Android SDK (**Platform 35** e **Build Tools 35.0.0**) e Git. Adatta i percorsi qui sotto al tuo computer:
 
 ```bash
-export JAVA_HOME=/percorso/jdk17
+git clone https://github.com/steppiiy/70mai-libera.git
+cd 70mai-libera
 export ANDROID_HOME="$HOME/Android/Sdk"
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew :protocol-core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-L'APK di debug firmato si trova in `app/build/outputs/apk/debug/`. La firma usa il keystore di debug di Android (`~/.android/debug.keystore`), che non va committato.
+Se non hai installato l'SDK in quella cartella, puoi comunque impostare `ANDROID_HOME` sul percorso esistente. L'APK firmato si trova in `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Firma per gli aggiornamenti
+
+Tutte le versioni distribuite finora, fino alla 0.1.11, sono build di debug firmate con la stessa chiave. Il nome del pacchetto è `it.liberafvg.dashcam70mai.debug`. Una build `release` non è configurata per essere distribuita e avrebbe un nome di pacchetto diverso: per aggiornare l'app installata usa quindi sempre **assembleDebug**.
+
+Android usa per impostazione predefinita `~/.android/debug.keystore` (alias `androiddebugkey`, password standard di debug `android`). Per conservare la compatibilità con l'app installata, copia su quel computer il keystore originale. È la stessa chiave usata da Utilità FVG. Non inserire mai il keystore in questo repository.
+
+Se il keystore si trova altrove, puoi indicare il suo percorso con la variabile d'ambiente `LIBERA70_KEYSTORE`:
+
+```bash
+LIBERA70_KEYSTORE=/percorso/al/debug.keystore ./gradlew :app:assembleDebug
+```
+
+Se sul computer non esiste alcuna chiave e non imposti questa variabile, Android ne crea una nuova: l'APK così ottenuto non potrà aggiornare l'app già installata.
+
+Verifica il certificato:
+
+```bash
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+```
+
+SHA-256 del certificato atteso:
+
+```text
+2df2f78626e857299ccc9ae54aecabe39d163a5e5280b5737306a293f6417093
+```
+
+### Pubblicare una nuova versione
+
+1. Aumenta `versionCode` di almeno 1 e aggiorna `versionName` in `app/build.gradle.kts`; aggiorna anche `CHANGELOG.md`.
+2. Esegui i test, compila con `assembleDebug` e verifica il certificato come sopra.
+3. Rinomina l'APK in `70mai-libera-X.Y.Z.apk`, fai il commit e il push, poi crea la release:
+
+```bash
+gh release create vX.Y.Z 70mai-libera-X.Y.Z.apk --repo steppiiy/70mai-libera --title X.Y.Z --notes "Novità della versione"
+```
+
+Le note tecniche delle versioni precedenti sono in [BUILD-NOTES.md](BUILD-NOTES.md).
 
 ## Privacy
 

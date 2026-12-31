@@ -10,3 +10,36 @@ captures/
 *.jks
 dist/*.apk
 *.apk
+
+# Chiavi, credenziali e dati di abbinamento
+*.p12
+*.pfx
+*.pem
+*.key
+*.keystore.lock
+keystore.properties
+signing.properties
+secrets.properties
+.env
+.env.*
+
+# Dati della dashcam e del telefono
+70mai-pairing-data/
+**/70mai-pairing-data/
+/raw/
+segreti/
+DashCam_db*
+banyac_db*
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.tgz
+*.tar.gz
+*logcat*
+pairing*.txt
+
+# Altri file generati o specifici del sistema
+*.apk
+*.aab
+.DS_Store
